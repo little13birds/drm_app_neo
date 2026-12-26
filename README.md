@@ -11,7 +11,7 @@
 
 - 桌面壁纸：视差网格渲染（`wallpaper_grid.{c,h}`）、动态视频壁纸音频联动、壁纸管理入口与大容量 MP4 demux 修复
 - 光标与设置：`screen_cursor.{c,h}` 独立 IMU 光标设置与预览页面、离开页面释放光标、设置页开关状态同步
-- 应用与系统：内置应用顺序/扫描/引号路径启动修复、设备信息精简、主菜单底部显示真实 Git 提交号（`v0.6_<sha>`）、`SD_DEV_PATH_SD_BOOT` 修正为 `/dev/mmcblk0p4`、`is_sd_mounted()` 与 `total == 0` 保护
+- 应用与系统：内置应用顺序/扫描/引号路径启动修复、设备信息精简、主菜单底部显示真实 Git 提交号（`v0.6_<sha>`）、`SD_DEV_PATH_SD_BOOT` 修正为 `/dev/mmcblk0p4`、`is_sd_mounted()` 与 `total == 0` 保护；`font_registry.c` 在接入 `apps/` 构建时复用公共 `epass_font.h` 双路径字体解析（`/sd/resources/fonts/` → `/usr/share/fonts/epass/`）
 
 ### ArkEPass-Rev 交叉编译参数
 

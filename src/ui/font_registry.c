@@ -17,6 +17,10 @@
 #include "utils/respath.h"
 #endif
 
+#ifdef PASSPORT_HAS_EPASS_FONT
+#include "epass_font.h"
+#endif
+
 // FreeType 字形缓存条目数 (弱端取较小值，跑起来盯 RAM 再调)
 #ifndef FONT_REGISTRY_GLYPH_CACHE_CNT
 #define FONT_REGISTRY_GLYPH_CACHE_CNT 256
@@ -38,9 +42,24 @@ static const font_face_desc_t s_faces[FONT_ROLE_COUNT] = {
     [FONT_ICON]    = { "Font-Awesome-7-Free-Solid-900.otf", LV_FREETYPE_FONT_STYLE_NORMAL, 0   },
 };
 
-// 解析角色字体的文件路径（见文件头注释的两种后端）
-static void resolve_font_path(const font_face_desc_t *face, char *out, size_t out_sz)
+// 解析角色字体的文件路径：
+//   - 接入公共 epass_font.h 时：/sd/resources/fonts/（支持 fonts.ini）-> /usr/share/fonts/epass/
+//   - 独立 PC dev 构建时：FONT_REGISTRY_DIR 或 res/fonts
+static void resolve_font_path(font_role_t role, const font_face_desc_t *face, char *out, size_t out_sz)
 {
+#ifdef PASSPORT_HAS_EPASS_FONT
+    epass_font_role_t erole = EPASS_FONT_BODY;
+    switch (role) {
+    case FONT_BODY:    erole = EPASS_FONT_BODY; break;
+    case FONT_TITLE:   erole = EPASS_FONT_TITLE; break;
+    case FONT_DISPLAY: erole = EPASS_FONT_DISPLAY; break;
+    case FONT_ICON:    erole = EPASS_FONT_ICON; break;
+    default:           erole = EPASS_FONT_BODY; break;
+    }
+    if (epass_font_resolve(erole, NULL, out, out_sz)) {
+        return;
+    }
+#endif
 #ifdef FONT_REGISTRY_DIR
     snprintf(out, out_sz, "%s/%s", FONT_REGISTRY_DIR, face->filename);
 #else
@@ -125,7 +144,7 @@ const lv_font_t *font_get(font_role_t role, int base_px)
     }
 
     char path[256];
-    resolve_font_path(&s_faces[role], path, sizeof(path));
+    resolve_font_path(role, &s_faces[role], path, sizeof(path));
 
     lv_font_t *font = lv_freetype_font_create(
         path,

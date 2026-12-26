@@ -295,7 +295,9 @@ function(add_epass_target name screen_define)
       "${PASSPORT_AUDIO_APP_SOURCE}/video_player/src/player"
       "${audio_source}" "${PASSPORT_FAAD_BUILD}/include"
       "${PASSPORT_AUDIO_APP_SOURCE}/imu_cube/src"
-      "${PASSPORT_AUDIO_APP_SOURCE}/common/epass_motion")
+      "${PASSPORT_AUDIO_APP_SOURCE}/common/epass_motion"
+      "${PASSPORT_AUDIO_APP_SOURCE}/common/epass_font")
+    target_compile_definitions(${name} PRIVATE PASSPORT_HAS_EPASS_FONT=1)
     set(wp_storage "${PASSPORT_AUDIO_APP_SOURCE}/common/epass_storage")
     target_sources(${name} PRIVATE "${wp_source}/wp_session.c" "${wp_storage}/epass_storage.c")
     target_include_directories(${name} PRIVATE "${wp_storage}")
