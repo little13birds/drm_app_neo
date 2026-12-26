@@ -1,4 +1,5 @@
 #include "screen_manager.h"
+#include "ui/battery.h"
 #include "ui_plane.h"
 #include "config.h"
 #include "ui_metrics.h"
@@ -223,12 +224,14 @@ static void curtain_build(void)
     add_style_spinner_arc(sp);
 
     lv_obj_t *status = lv_label_create(s_curtain);
-    lv_obj_set_pos(status, S(80), S(24));
+    lv_obj_set_pos(status, S(68), S(24));
     add_style_label_small(status);
     lv_label_set_text(status, "正在提交反馈至神经...");
 
     lv_obj_t *log = lv_label_create(s_curtain);
-    lv_obj_set_pos(log, S(230), S(0));
+    lv_obj_set_pos(log, S(202), S(0));
+    lv_obj_set_width(log, S(104));
+    lv_label_set_long_mode(log, LV_LABEL_LONG_CLIP);
     add_style_label_small(log);
     add_style_log_text(log);
     lv_label_set_text(log,
@@ -243,6 +246,7 @@ static void curtain_show(void)
     lv_anim_delete(s_curtain, NULL);   // 收帘动画在途时被再次触发：先复位
     lv_obj_set_y(s_curtain, 0);
     lv_obj_remove_flag(s_curtain, LV_OBJ_FLAG_HIDDEN);
+    ui_battery_raise();
 
     // 过渡动画开始:静音按键直到收帘落地(curtain_retract_done_cb)。链式切屏时
     // 会重复置位,无害;每次过渡最终都会走 swap_cb->curtain_retract->done_cb 解禁。

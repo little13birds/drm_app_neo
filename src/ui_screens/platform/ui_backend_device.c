@@ -5,6 +5,7 @@
 //
 #include "ui_screens/ui_backend.h"
 #include "ui_screens/ui_services.h"
+#include "ui/battery.h"
 #include "ui/ui_theme.h"
 
 #include <lvgl/lvgl.h>   // LV_KEY_*
@@ -376,23 +377,36 @@ const char *ui_backend_sysinfo_text(void)
 {
     static char buf[2048];
     static int call_cnt = 0;
-    if (call_cnt != 0) {            // 每 300 次刷新一次 (约 10s, tick 频率)
-        if (++call_cnt >= 300) call_cnt = 0;
+    static int last_cap = -2;
+    static bool last_chg = false;
+    int cap = -1;
+    bool chg = false;
+    bool has_batt = ui_battery_get_state(&cap, &chg);
+    int cur_cap = has_batt ? cap : -1;
+    if (call_cnt != 0 && cur_cap == last_cap && chg == last_chg) {
+        if (++call_cnt >= 30) call_cnt = 0;
         return buf;
     }
     call_cnt = 1;
-    char mem[64] = {0}, os[96] = {0};
+    last_cap = cur_cap;
+    last_chg = chg;
+    char mem[64] = {0}, os[96] = {0}, batt[48];
     read_meminfo_summary(mem, sizeof(mem));
     read_os_summary(os, sizeof(os));
+    if (has_batt)
+        snprintf(batt, sizeof(batt), "%d%% (%s)", cap, chg ? "充电中" : "未充电");
+    else
+        snprintf(batt, sizeof(batt), "读取中…");
     snprintf(buf, sizeof(buf),
              APP_PROJECT_NAME " · %s\n"
              "版本: %s  校验: %08X\n"
              "编译: %s\n"
+             "电量: %s\n"
              "内存: %s\n"
              "系统: %s\n"
              "作者: littlebird · 原作: 白银 等 (GPLv3)",
              APP_SUBCODENAME, ui_backend_version(), crc32_file("/proc/self/exe"),
-             COMPILE_TIME, mem, os);
+             COMPILE_TIME, batt, mem, os);
     return buf;
 }
 

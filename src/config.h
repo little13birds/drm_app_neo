@@ -397,11 +397,14 @@
 #define UI_BATTERY_3_4_CHAR UI_ICON_BATTERY_THREE_QUARTERS
 #define UI_BATTERY_CHARGING_CHAR UI_ICON_BOLT
 
-// 低电压告警时间定值,单位tick
-#define UI_BATTERY_LOW_BAT_WARNING_THRESHOLD 3
-// 低电压跳闸时间定值,单位tick
-#define UI_BATTERY_LOW_BAT_TRIP_THRESHOLD 6
-#define UI_BATTERY_TIMER_TICK_PERIOD (10 * 1000 * 1000) // 10s
+// 低电量标红阈值（与 battery_hwcd LOW_THRESH 一致）
+#define UI_BATTERY_LOW_COLOR_PERCENT 10
+// 低电压告警 / 跳闸时长(ms)，避免改采样周期后触发时长漂移
+#define UI_BATTERY_LOW_BAT_WARN_MS 30000u
+#define UI_BATTERY_LOW_BAT_TRIP_MS 60000u
+// 后台采样周期 1s；LVGL 消费缓存周期 200ms，打开主菜单即可立即看到真实电量
+#define UI_BATTERY_TIMER_TICK_PERIOD (1 * 1000 * 1000) // 1s
+#define UI_BATTERY_UI_POLL_MS 200u
 
 
 // ========== System Information Configuration ==========
