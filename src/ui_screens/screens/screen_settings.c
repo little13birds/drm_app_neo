@@ -25,8 +25,19 @@ static const char *theme_options(void)
 
 static struct {
     lv_obj_t *lowbat, *no_intro, *no_overlay; // 开关
-    lv_obj_t *sw_mode, *sw_int, *theme;   // 下拉
+    lv_obj_t *sw_mode, *sw_int, *theme, *wp_vol;   // 下拉
 } self;
+
+static const int k_wp_vol_levels[] = {0, 20, 40, 60, 80, 100};
+static int wp_vol_to_idx(int v)
+{
+    int best = 1, best_d = 999;
+    for (int i = 0; i < 6; ++i) {
+        int d = v > k_wp_vol_levels[i] ? v - k_wp_vol_levels[i] : k_wp_vol_levels[i] - v;
+        if (d < best_d) { best_d = d; best = i; }
+    }
+    return best;
+}
 
 // ---- 开关回调 ----
 static void on_lowbat(lv_event_t *e)    { ui_backend_lowbat_trip_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED)); }
@@ -36,6 +47,7 @@ static void on_no_overlay(lv_event_t *e){ ui_backend_no_overlay_set(lv_obj_has_s
 static void on_sw_mode(lv_event_t *e)   { ui_backend_sw_mode_set(lv_dropdown_get_selected(lv_event_get_target(e))); }
 static void on_sw_int(lv_event_t *e)    { ui_backend_sw_interval_set(lv_dropdown_get_selected(lv_event_get_target(e))); }
 static void on_theme(lv_event_t *e)     { ui_backend_theme_set(lv_dropdown_get_selected(lv_event_get_target(e))); }
+static void on_wp_vol(lv_event_t *e)    { int i = (int)lv_dropdown_get_selected(lv_event_get_target(e)); if (i >= 0 && i < 6) ui_backend_wallpaper_vol_set(k_wp_vol_levels[i]); }
 // ---- 按钮 ----
 static void on_usb_reset(lv_event_t *e)  { (void)e; ui_backend_usb_reset(); }
 static void on_back(lv_event_t *e)       { (void)e; screen_show(SCREEN_MAINMENU); }
@@ -90,7 +102,9 @@ lv_obj_t *screen_settings_create(void)
     // USB 模式下拉已废弃：插入时由 usb_aio_handler 弹选择屏（greeter 流程）
     self.theme   = make_dropdown(root, 23, 292, 151, 263, "主题",
                                  theme_options(), ui_backend_theme_get(), on_theme);
-
+    self.wp_vol  = make_dropdown(root, 195, 292, 144, 263, "壁纸音量",
+                                 "静音\n20%\n40%\n60%\n80%\n100%",
+                                 wp_vol_to_idx(ui_backend_wallpaper_vol_get()), on_wp_vol);
 
     lv_obj_t *credit = lv_label_create(root);
     lv_obj_set_pos(credit, S(23), S(345));
@@ -99,13 +113,22 @@ lv_obj_t *screen_settings_create(void)
     lv_label_set_long_mode(credit, LV_LABEL_LONG_WRAP);
     lv_label_set_text(credit, APP_PROJECT_NAME "\n改版作者 littlebird");
 
-    ui_text_button(root, 23, 391, 316, 52, UI_SEM_DEFAULT, "光标设置", on_cursor_settings);
+    int has_wp_mgr = 0;
 #ifdef EPASS_WALLPAPER_AUDIO
-    if (ui_backend_wallpaper_manager() >= 0)
-        ui_text_button(root, 23, 452, 316, 52, UI_SEM_DEFAULT, "管理壁纸", on_wallpaper_manage);
+    has_wp_mgr = ui_backend_wallpaper_manager() >= 0;
 #endif
-    ui_text_button(root, 23, 513, 316, 52, UI_SEM_DANGER, "重置USB模式", on_usb_reset);
-    ui_text_button(root, 23, 574, 316, 51, UI_SEM_DEFAULT, "返回", on_back);
+    int by = has_wp_mgr ? 391 : 452;
+    ui_text_button(root, 23, by, 316, 52, UI_SEM_DEFAULT, "光标设置", on_cursor_settings);
+    by += 61;
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (has_wp_mgr) {
+        ui_text_button(root, 23, by, 316, 52, UI_SEM_DEFAULT, "管理壁纸", on_wallpaper_manage);
+        by += 61;
+    }
+#endif
+    ui_text_button(root, 23, by, 316, 52, UI_SEM_DANGER, "重置USB模式", on_usb_reset);
+    by += 61;
+    ui_text_button(root, 23, by, 316, 51, UI_SEM_DEFAULT, "返回", on_back);
 
     return root;
 }
@@ -133,4 +156,5 @@ void screen_settings_tick(void)
     sync_dd(self.sw_mode, ui_backend_sw_mode_get());
     sync_dd(self.sw_int,  ui_backend_sw_interval_get());
     sync_dd(self.theme,   ui_backend_theme_get());
+    sync_dd(self.wp_vol,  wp_vol_to_idx(ui_backend_wallpaper_vol_get()));
 }

@@ -228,6 +228,24 @@ void ui_backend_theme_set(int id)
     ui_theme_apply(id);
 }
 
+int ui_backend_wallpaper_vol_get(void)
+{
+    return g_settings.wallpaper_vol <= 100u ? (int)g_settings.wallpaper_vol : 20;
+}
+void ui_backend_wallpaper_vol_set(int v)
+{
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    settings_lock(&g_settings);
+    g_settings.wallpaper_vol = (uint8_t)v;
+    settings_unlock(&g_settings);
+    settings_update(&g_settings);
+#ifdef EPASS_WALLPAPER_AUDIO
+    extern void mediaplayer_set_wallpaper_volume(unsigned percent);
+    mediaplayer_set_wallpaper_volume((unsigned)v);
+#endif
+}
+
 // ================= 存储 / sysinfo (原 actions_sysinfo.c) =================
 static uint64_t fs_avail(const char *mp) { return fs_avail_bytes(mp); }
 static uint64_t fs_total(const char *mp) { return fs_total_bytes(mp); }

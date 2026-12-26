@@ -257,7 +257,7 @@ lv_obj_t *screen_cursor_create(void)
     lv_obj_set_style_text_align(self.status, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(self.status, "正在初始化传感器…");
 
-    ui_text_button(root, 23, 513, 316, 52, UI_SEM_DEFAULT, "居中归零", on_recenter);
+    ui_text_button(root, 23, 513, 316, 52, UI_SEM_DEFAULT, "测试归零", on_recenter);
     ui_text_button(root, 23, 574, 316, 51, UI_SEM_DEFAULT, "返回", on_back);
 
 #ifdef EPASS_WALLPAPER_AUDIO

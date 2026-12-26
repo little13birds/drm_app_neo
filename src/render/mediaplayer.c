@@ -78,6 +78,17 @@ typedef struct {
 #endif
 } mp_dev_priv_t;
 
+#ifdef EPASS_WALLPAPER_AUDIO
+static atomic_uint g_wp_audio_volume = 20u;
+
+void mediaplayer_set_wallpaper_volume(unsigned percent)
+{
+    if (percent > 100u)
+        percent = 100u;
+    atomic_store(&g_wp_audio_volume, percent);
+}
+#endif
+
 // main.c 提供，按解码尺寸记录 video 层挂载几何(720 档旧素材走 DEFE 放大)
 extern int video_layer_ensure_mount(int src_w, int src_h);
 
@@ -1041,13 +1052,12 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp, const char *audio_path,
      * never interrupt wallpaper switching with a stationary calibration modal. */
     atomic_store(&mp->wallpaper_calibration, MP_GRID_CAL_INACTIVE);
     atomic_init(&p->audio_paused, 0);
-    atomic_init(&p->audio_volume, 20);
     p->audio_started = false;
     if (audio_path) {
         p->audio_independent = audio_path[0] != '\0';
         p->audio = p->audio_independent
-            ? vp_audio_open_loop(audio_path, &p->audio_paused, &p->audio_volume)
-            : vp_audio_open(mp->input_path, &p->audio_paused, &p->audio_volume);
+            ? vp_audio_open_loop(audio_path, &p->audio_paused, &g_wp_audio_volume)
+            : vp_audio_open(mp->input_path, &p->audio_paused, &g_wp_audio_volume);
         if (!p->audio)
             log_warn("wallpaper audio unavailable; playing without sound");
     }

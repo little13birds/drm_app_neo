@@ -21,6 +21,7 @@ typedef struct {
     usb_mode_t usb_mode;
     settings_ctrl_word_t ctrl_word;
     uint8_t theme_id;     // 配色方案索引 (见 ui_theme 预设表, 0=深色)
+    uint8_t wallpaper_vol; // 桌面壁纸音量 (0..100, 默认 20)
     pthread_mutex_t mtx;
 } settings_t;
 
