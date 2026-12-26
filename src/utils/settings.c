@@ -111,6 +111,7 @@ void settings_init(settings_t *settings){
     settings->theme_id = 0;
     pthread_mutex_init(&settings->mtx, NULL);
     settings_save(settings);
+    set_brightness(settings->brightness);
     return;
     
 }

@@ -37,7 +37,6 @@ static void on_sw_mode(lv_event_t *e)   { ui_backend_sw_mode_set(lv_dropdown_get
 static void on_sw_int(lv_event_t *e)    { ui_backend_sw_interval_set(lv_dropdown_get_selected(lv_event_get_target(e))); }
 static void on_theme(lv_event_t *e)     { ui_backend_theme_set(lv_dropdown_get_selected(lv_event_get_target(e))); }
 // ---- 按钮 ----
-static void on_clear_cache(lv_event_t *e){ (void)e; /* 占位键: 吸收进设置屏首个 release，避免误触 slider */ }
 static void on_usb_reset(lv_event_t *e)  { (void)e; ui_backend_usb_reset(); }
 static void on_back(lv_event_t *e)       { (void)e; screen_show(SCREEN_MAINMENU); }
 static void on_cursor_settings(lv_event_t *e) { (void)e; screen_show(SCREEN_CURSOR_SETTINGS); }
@@ -79,8 +78,6 @@ lv_obj_t *screen_settings_create(void)
 {
     lv_obj_t *root = ui_screen_root();
     ui_header(root, "设备参数定值");
-
-    ui_small_text_button(root, 205, 8, 82, 32, UI_SEM_DEFAULT, "清除缓存", on_clear_cache);
 
     self.lowbat = make_switch(root, 49,  "低电量自动关机",        ui_backend_lowbat_trip_get(),  on_lowbat);
     self.no_intro = make_switch(root, 93,  "(切换时)跳过入场动画",   ui_backend_no_intro_get(),     on_no_intro);

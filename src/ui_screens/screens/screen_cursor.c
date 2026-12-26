@@ -302,9 +302,9 @@ void screen_cursor_tick(void)
     attitude_update(&self.att, ba, bg, dt);
     if (!self.att.ready)
         return;
-    if (!self.sensor.demo && attitude_track_bias(&self.att, ba, bg, dt)) {
+    if (!self.sensor.demo && self.cal.valid &&
+        attitude_track_bias(&self.att, ba, bg, dt)) {
         self.cal.gyro_bias = self.att.bias;
-        self.cal.valid = true;
         self.cal_dirty = true;
     }
     vec3_t ctilt = attitude_relative_cursor_deg(&self.att);

@@ -211,10 +211,10 @@ inline static int handle_settings_set(ipc_req_t *req, ipc_resp_t *resp){
     // usb_mode 字段保留落盘占位但不再触发 usbctl：USB 由 usb_aio_handler 接管
     g_settings.usb_mode = req->settings.usb_mode;
     g_settings.ctrl_word = req->settings.ctrl_word;
-    settings_unlock(&g_settings);
 
     // 保存设置并应用（设置亮度）
     settings_update(&g_settings);
+    settings_unlock(&g_settings);
     resp->type = IPC_RESP_OK;
     return calculate_ipc_resp_size_by_req(req->type);
 }
