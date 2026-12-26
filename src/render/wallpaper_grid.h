@@ -11,6 +11,7 @@ typedef struct {
 #ifdef EPASS_WALLPAPER_AUDIO
     char uuid[37];
     unsigned recenter, sensitivity;
+    unsigned time_frames, timeline_fps;
 #endif
 } wallpaper_grid_t;
 

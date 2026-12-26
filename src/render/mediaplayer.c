@@ -36,6 +36,7 @@
 
 #ifdef EPASS_WALLPAPER_AUDIO
 #include "video_audio.h"
+#include "wp_asset.h"
 #endif
 
 #define mp_get_now_us get_now_us
@@ -514,8 +515,8 @@ static void *mp_decode_thread(void *param)
 #ifdef EPASS_WALLPAPER_AUDIO
     bool first_output = true;
     bool grid_mode = p->grid.columns != 0;
-    unsigned last_view = UINT32_MAX;
-    uint64_t next_probe = 0, next_flip = 0;
+    unsigned last_sample = UINT32_MAX;
+    uint64_t next_probe = 0, next_flip = 0, timeline_start_ms = 0;
     unsigned desired = p->grid.center;
 #endif
     long long next_frame_time = 0;
@@ -543,10 +544,13 @@ static void *mp_decode_thread(void *param)
 #ifdef EPASS_WALLPAPER_AUDIO
         if (grid_mode) {
             uint64_t now = get_mono_us();
+            uint64_t now_ms = now / 1000;
+            if (timeline_start_ms == 0)
+                timeline_start_ms = now_ms;
             if (now >= next_probe) {
                 int cal = atomic_load(&mp->wallpaper_calibration);
                 if (cal != MP_GRID_CAL_WAIT_UI) {
-                    desired = wallpaper_grid_sample(&p->grid_state, &p->grid, now / 1000,
+                    desired = wallpaper_grid_sample(&p->grid_state, &p->grid, now_ms,
                                                     cal == MP_GRID_CAL_SKIP);
                     if (cal >= MP_GRID_CAL_OFFLINE && cal < IMU_CALIBRATION_SAMPLES) {
                         int progress = p->grid_state.online
@@ -556,9 +560,12 @@ static void *mp_decode_thread(void *param)
                 }
                 next_probe = now + 10000;
             }
-            if (last_view == desired || now < next_flip) {
+            unsigned sample = wp_grid_sample_index(desired, p->grid.time_frames,
+                                                   p->grid.timeline_fps,
+                                                   now_ms >= timeline_start_ms ? now_ms - timeline_start_ms : 0);
+            if (last_sample == sample || now < next_flip) {
                 uint64_t wake = next_probe;
-                if (last_view != desired && next_flip < wake)
+                if (last_sample != sample && next_flip < wake)
                     wake = next_flip;
                 uint64_t elapsed_now = get_mono_us();
                 if (wake > elapsed_now)
@@ -566,14 +573,14 @@ static void *mp_decode_thread(void *param)
                 continue;
             }
             struct h264_slice_hdr hdr;
-            int rc = mp_decode_au(mp, desired, &hdr);
+            int rc = mp_decode_au(mp, sample, &hdr);
             if (rc == MP_DECODE_SOURCE_LOST)
                 goto source_lost;
             if (rc != 0 || !hdr.idr)
                 goto decode_error;
             out = h264_dpb_next_output(&p->dpb, true);
-            last_view = desired;
-            next_flip = now + 33333; /* At most 30 new views per second. */
+            last_sample = sample;
+            next_flip = now + 33333; /* At most 30 new frames/views per second. */
         } else
 #endif
         {
@@ -865,8 +872,9 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp, const char *audio_path,
 #ifdef EPASS_WALLPAPER_AUDIO
     p->grid = grid ? *grid : (wallpaper_grid_t){0};
     if (grid) {
-        if (grid->columns * grid->rows != p->demux.samples_count ||
-            grid->center >= p->demux.samples_count)
+        unsigned expected = wp_grid_sample_count(grid->columns, grid->rows, grid->time_frames);
+        if (!expected || expected != p->demux.samples_count ||
+            grid->center >= grid->columns * grid->rows)
             goto error;
         for (unsigned j = 0; j < p->demux.samples_count; ++j) {
             if (!p->demux.samples[j].sync) {

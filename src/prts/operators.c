@@ -450,7 +450,8 @@ static int operator_try_load_inner(prts_t *prts,prts_operator_entry_t* operator,
         v->view_grid = (wallpaper_grid_t){
             .columns = asset.grid.columns, .rows = asset.grid.rows, .center = asset.grid.center,
             .tilt_deg = asset.grid.tilt_deg, .rotated_clockwise = asset.grid.rotated_clockwise,
-            .recenter = asset.defaults.recenter, .sensitivity = asset.defaults.sensitivity
+            .recenter = asset.defaults.recenter, .sensitivity = asset.defaults.sensitivity,
+            .time_frames = asset.grid.time_frames, .timeline_fps = asset.grid.timeline_fps
         };
         strcpy(v->view_grid.uuid, asset.uuid);
     }
