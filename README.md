@@ -1,6 +1,36 @@
 ![app_banner](./docs/assets/drm_app_banner.png)
 
-# 电子通行证播放器程序 Proj0cpy
+# 电子通行证播放器程序（ArkEPass-Rev 启动器）
+
+> **分支约定（ArkEPass-Rev）**
+> - 本仓默认分支为 **`arkepass-rev`**，直接基于官方 `a3.0-rc2` 实际使用的上游提交 **`da86dac`**（比上游 `main @ 64d3bf9` 早 4 个提交），以单一干净分支**彻底取代旧版 `17` 个 `prts-*.patch`**。
+> - 作者原版无修改代码完整保留在 **`main`** 分支（fork 自 [rhodesepass/drm_app_neo](https://github.com/rhodesepass/drm_app_neo)）。
+> - 配套主控仓与内置应用见 [little13birds/ArkEPass-Rev](https://github.com/little13birds/ArkEPass-Rev) 与 [little13birds/epass-applications](https://github.com/little13birds/epass-applications)。
+
+### 相比上游 `da86dac` 的主要改动
+
+- 桌面壁纸：视差网格渲染（`wallpaper_grid.{c,h}`）、动态视频壁纸音频联动、壁纸管理入口与大容量 MP4 demux 修复
+- 光标与设置：`screen_cursor.{c,h}` 独立 IMU 光标设置与预览页面、离开页面释放光标、设置页开关状态同步
+- 应用与系统：内置应用顺序/扫描/引号路径启动修复、设备信息精简、主菜单底部显示真实 Git 提交号（`v0.6_<sha>`）、`SD_DEV_PATH_SD_BOOT` 修正为 `/dev/mmcblk0p4`、`is_sd_mounted()` 与 `total == 0` 保护
+
+### ArkEPass-Rev 交叉编译参数
+
+推荐通过主控仓 `python scripts/passport.py build --rev rev1 --pull` 自动编译 `app_360` / `app_720`；手动配置时需额外传入：
+
+```bash
+cmake -S . -B build-launcher-arm \
+  -DCMAKE_TOOLCHAIN_FILE="$HOST/share/buildroot/toolchainfile.cmake" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DPASSPORT_AUDIO_APP_SOURCE="<epass-applications>/applications" \
+  -DPASSPORT_FAAD_BUILD="<build-apps-arm>/applications/sonix_music/vendor/faad2" \
+  -DEPASS_OVERRIDE_TAG="v0.6" \
+  -DEPASS_OVERRIDE_COMMIT="$(git rev-parse --short HEAD)"
+cmake --build build-launcher-arm --target app_360 app_720 -j
+```
+
+---
+
+## 原版说明（Rhodes E-Pass）
 
 基于DRM、LVGL和一点寄存器魔法的“方舟通行证”展示程序
 
