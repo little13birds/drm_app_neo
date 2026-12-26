@@ -23,6 +23,7 @@ typedef struct {
 
 static struct {
     lv_obj_t     *scroll;   // 滚动容器(承载所有槽位)
+    lv_obj_t     *manage_btn;
     lv_obj_t     *menu_btn;
     lv_obj_t     *refresh_btn;
     oplist_slot_t slots[UI_OPLIST_VISIBLE_SLOTS];
@@ -39,6 +40,14 @@ static int  s_reorder_op     = -1;
 static void update_visible_range(int new_start);
 static void refocus_op(int op_index);
 
+#ifdef EPASS_WALLPAPER_AUDIO
+static void on_manage(lv_event_t *e)
+{
+    (void)e;
+    int idx = ui_backend_wallpaper_manager();
+    if (idx >= 0) ui_backend_applist_select(idx);
+}
+#endif
 static void on_menu(lv_event_t *e)    { (void)e; screen_show(SCREEN_MAINMENU); }
 static void on_refresh(lv_event_t *e)
 {
@@ -273,7 +282,7 @@ static void build_group(int focus_op)
     lv_group_t *g = screens_group();
     if (!g) return;
     lv_group_remove_all_objs(g);
-    lv_group_set_wrap(g, false);
+    lv_group_set_wrap(g, self.manage_btn != NULL);
     lv_group_set_editing(g, false);
 
     if (self.total > 0 &&
@@ -285,6 +294,10 @@ static void build_group(int focus_op)
         if (self.slots[i].op_index >= 0) lv_group_add_obj(g, self.slots[i].btn);
     lv_group_add_obj(g, self.refresh_btn);
     lv_group_add_obj(g, self.menu_btn);
+    if (self.manage_btn) {
+        lv_group_add_obj(g,self.manage_btn);
+        add_style_focus(self.manage_btn);
+    }
     add_style_focus(self.refresh_btn);
     add_style_focus(self.menu_btn);
 
@@ -331,8 +344,17 @@ lv_obj_t *screen_oplist_create(void)
         update_visible_range(0);
     }
 
-    self.refresh_btn = ui_text_button(root, 17, 327, 159, 51, UI_SEM_SUCCESS, "刷新列表", on_refresh);
-    self.menu_btn    = ui_text_button(root, 187, 327, 157, 51, UI_SEM_DEFAULT, "主菜单", on_menu);
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (ui_backend_wallpaper_manager() >= 0) {
+        self.refresh_btn = ui_small_text_button(root, 15, 327, 104, 51, UI_SEM_SUCCESS, "刷新列表", on_refresh);
+        self.menu_btn = ui_small_text_button(root, 127, 327, 96, 51, UI_SEM_DEFAULT, "主菜单", on_menu);
+        self.manage_btn = ui_small_text_button(root, 231, 327, 114, 51, UI_SEM_DEFAULT, "壁纸管理", on_manage);
+    } else
+#endif
+    {
+        self.refresh_btn = ui_text_button(root, 17, 327, 159, 51, UI_SEM_SUCCESS, "刷新列表", on_refresh);
+        self.menu_btn    = ui_text_button(root, 187, 327, 157, 51, UI_SEM_DEFAULT, "主菜单", on_menu);
+    }
 
     lv_obj_add_event_cb(root, on_load_start, LV_EVENT_SCREEN_LOAD_START, NULL);
     return root;

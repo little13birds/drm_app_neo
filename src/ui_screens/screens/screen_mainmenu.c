@@ -10,13 +10,13 @@
 #include "ui/font_registry.h"
 #include "utils/log.h"
 #include "icons.h"
+#include "config.h"
 
 #define PX_BTN_ICON 55
 
 // 本屏私有状态：只存"之后还要访问"的少数控件。
 static struct {
     lv_obj_t *brightness;
-    lv_obj_t *version;
     bool      suppress_evt;
 } self;
 
@@ -68,7 +68,7 @@ static void grid_btn(lv_obj_t *parent, int x, int y,
     lv_obj_set_style_align(ic, LV_ALIGN_TOP_MID, LV_PART_MAIN | LV_STATE_DEFAULT);
 #if defined(USE_720_1280_SCREEN)
     lv_obj_set_y(ic, S(10));
-#else if defined(USE_360_640_SCREEN)
+#elif defined(USE_360_640_SCREEN)
     lv_obj_set_y(ic, S(5));
 #endif
     lv_label_set_text(ic, icon);
@@ -78,7 +78,7 @@ static void grid_btn(lv_obj_t *parent, int x, int y,
     lv_obj_set_style_align(lbl, LV_ALIGN_BOTTOM_MID, LV_PART_MAIN | LV_STATE_DEFAULT);
 #ifdef USE_720_1280_SCREEN
     lv_obj_set_y(lbl, S(0));
-#else if defined(USE_360_640_SCREEN)
+#elif defined(USE_360_640_SCREEN)
     lv_obj_set_y(lbl, S(5));
 #endif
     lv_label_set_text(lbl, text);
@@ -122,18 +122,16 @@ lv_obj_t *screen_mainmenu_create(void)
         add_style_main_small_btn(b2);
     }
 
-    // 版本号 (tick 更新，接在版权第一行后) + 版权信息
-    self.version = lv_label_create(root);
-    lv_obj_set_pos(self.version, S(160), S(385));
-    add_style_label_small(self.version);
-    lv_label_set_text(self.version, "");
     {
         lv_obj_t *o = lv_label_create(root);
         lv_obj_set_pos(o, S(25), S(385));
         add_style_label_small(o);
-        lv_label_set_text(o,
-            "电子通行证播放程序\n罗德岛工程部 白银 <inapp@iccmc.cc> Et al.2026 \n"
-            "本项目是开源的自由硬件.不带任何形式的保证.\n github.com/rhodesepass");
+        lv_obj_set_width(o, S(310));
+        lv_label_set_long_mode(o, LV_LABEL_LONG_WRAP);
+        char credit[128];
+        lv_snprintf(credit, sizeof(credit), "%s %s\n改版作者 littlebird",
+                    APP_PROJECT_NAME, ui_backend_version());
+        lv_label_set_text(o, credit);
     }
 
     return root;
@@ -141,10 +139,6 @@ lv_obj_t *screen_mainmenu_create(void)
 
 void screen_mainmenu_tick(void)
 {
-    const char *v = ui_backend_version();
-    if (strcmp(v, lv_label_get_text(self.version)) != 0) {
-        lv_label_set_text(self.version, v);
-    }
     int32_t b = ui_backend_brightness_get();
     if (b != lv_slider_get_value(self.brightness)) {
         self.suppress_evt = true;

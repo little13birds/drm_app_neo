@@ -8,6 +8,7 @@
 #include "ui/font_registry.h"
 #include "ui/ui_theme.h"
 #include "utils/log.h"
+#include "config.h"
 
 #include <stdio.h>
 
@@ -23,6 +24,7 @@ static const char *theme_options(void)
 }
 
 static struct {
+    lv_obj_t *lowbat, *no_intro, *no_overlay; // 开关
     lv_obj_t *sw_mode, *sw_int, *theme;   // 下拉
 } self;
 
@@ -38,6 +40,15 @@ static void on_theme(lv_event_t *e)     { ui_backend_theme_set(lv_dropdown_get_s
 static void on_clear_cache(lv_event_t *e){ (void)e; /* 占位键: 吸收进设置屏首个 release，避免误触 slider */ }
 static void on_usb_reset(lv_event_t *e)  { (void)e; ui_backend_usb_reset(); }
 static void on_back(lv_event_t *e)       { (void)e; screen_show(SCREEN_MAINMENU); }
+static void on_cursor_settings(lv_event_t *e) { (void)e; screen_show(SCREEN_CURSOR_SETTINGS); }
+#ifdef EPASS_WALLPAPER_AUDIO
+static void on_wallpaper_manage(lv_event_t *e)
+{
+    (void)e;
+    int idx = ui_backend_wallpaper_manager();
+    if (idx >= 0) ui_backend_applist_select(idx);
+}
+#endif
 
 static lv_obj_t *make_switch(lv_obj_t *root, int y, const char *text, bool on, lv_event_cb_t cb)
 {
@@ -71,9 +82,9 @@ lv_obj_t *screen_settings_create(void)
 
     ui_small_text_button(root, 205, 8, 82, 32, UI_SEM_DEFAULT, "清除缓存", on_clear_cache);
 
-    make_switch(root, 49,  "低电量自动关机",        ui_backend_lowbat_trip_get(),  on_lowbat);
-    make_switch(root, 93,  "(切换时)跳过入场动画",   ui_backend_no_intro_get(),     on_no_intro);
-    make_switch(root, 136, "(切换时)不显示信息层",   ui_backend_no_overlay_get(),   on_no_overlay);
+    self.lowbat = make_switch(root, 49,  "低电量自动关机",        ui_backend_lowbat_trip_get(),  on_lowbat);
+    self.no_intro = make_switch(root, 93,  "(切换时)跳过入场动画",   ui_backend_no_intro_get(),     on_no_intro);
+    self.no_overlay = make_switch(root, 136, "(切换时)不显示信息层",   ui_backend_no_overlay_get(),   on_no_overlay);
 
     self.sw_mode = make_dropdown(root, 23, 211, 151, 175, "切换模式",
                                  "顺序播放\n随机播放\n手动切换", ui_backend_sw_mode_get(), on_sw_mode);
@@ -84,6 +95,18 @@ lv_obj_t *screen_settings_create(void)
                                  theme_options(), ui_backend_theme_get(), on_theme);
 
 
+    lv_obj_t *credit = lv_label_create(root);
+    lv_obj_set_pos(credit, S(23), S(345));
+    lv_obj_set_width(credit, S(316));
+    add_style_label_small(credit);
+    lv_label_set_long_mode(credit, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(credit, APP_PROJECT_NAME "\n改版作者 littlebird");
+
+    ui_text_button(root, 23, 391, 316, 52, UI_SEM_DEFAULT, "光标设置", on_cursor_settings);
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (ui_backend_wallpaper_manager() >= 0)
+        ui_text_button(root, 23, 452, 316, 52, UI_SEM_DEFAULT, "管理壁纸", on_wallpaper_manage);
+#endif
     ui_text_button(root, 23, 513, 316, 52, UI_SEM_DANGER, "重置USB模式", on_usb_reset);
     ui_text_button(root, 23, 574, 316, 51, UI_SEM_DEFAULT, "返回", on_back);
 
@@ -97,8 +120,19 @@ static void sync_dd(lv_obj_t *dd, int v)
         lv_dropdown_set_selected(dd, v);
     }
 }
+static void sync_sw(lv_obj_t *sw, int v)
+{
+    bool want = v != 0;
+    if (sw && lv_obj_has_state(sw, LV_STATE_CHECKED) != want) {
+        if (want) lv_obj_add_state(sw, LV_STATE_CHECKED);
+        else      lv_obj_remove_state(sw, LV_STATE_CHECKED);
+    }
+}
 void screen_settings_tick(void)
 {
+    sync_sw(self.lowbat,     ui_backend_lowbat_trip_get());
+    sync_sw(self.no_intro,   ui_backend_no_intro_get());
+    sync_sw(self.no_overlay, ui_backend_no_overlay_get());
     sync_dd(self.sw_mode, ui_backend_sw_mode_get());
     sync_dd(self.sw_int,  ui_backend_sw_interval_get());
     sync_dd(self.theme,   ui_backend_theme_get());

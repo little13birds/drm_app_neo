@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdint.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -8,10 +10,14 @@
 #include <stdio.h>
 #include <sys/ioctl.h>
 #include <limits.h>
+#include <time.h>
 
 #include "utils/log.h"
 #include "lvgl.h"
 #include "driver/key_enc_evdev.h"
+
+#define KEY_ENC_STALE_US 250000ULL
+#define KEY_ENC_MAX_BACKLOG 6
 
 // 加载/过渡动画期间置位:导航层通过 ui_hook_input_mute 打开。读回调看到后
 // 抽干丢弃所有排队按键,而不是停止轮询——停轮询会让按下事件攒在内核 evdev
@@ -85,9 +91,9 @@ static int key_enc_evdev_has_nav_keys(int fd)
            key_bit_test(key_bits, KEY_4);
 }
 
-static int key_enc_evdev_open_one(const char *path, int require_nav_keys)
+static int key_enc_evdev_open_one(const char *path, int require_nav_keys, bool *is_mono)
 {
-    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if(fd < 0) {
         log_warn("Failed to open evdev %s: %s", path, strerror(errno));
         return -1;
@@ -96,11 +102,24 @@ static int key_enc_evdev_open_one(const char *path, int require_nav_keys)
         close(fd);
         return -1;
     }
-    log_info("Opened key evdev: %s (fd=%d)", path, fd);
+
+    bool mono = false;
+#ifdef EVIOCSCLOCKID
+    int clkid = CLOCK_MONOTONIC;
+    if(ioctl(fd, EVIOCSCLOCKID, &clkid) == 0) {
+        mono = true;
+    }
+#endif
+    /* 丢弃打开前已在内核队列里的残留事件（例如刚从子应用退出时的松手） */
+    struct input_event stale;
+    while(read(fd, &stale, sizeof(stale)) > 0) {}
+
+    if(is_mono) *is_mono = mono;
+    log_info("Opened key evdev: %s (fd=%d, mono=%d)", path, fd, mono ? 1 : 0);
     return fd;
 }
 
-static void key_enc_evdev_add_fd(key_enc_evdev_t *ctx, int fd)
+static void key_enc_evdev_add_fd(key_enc_evdev_t *ctx, int fd, bool mono)
 {
     if(fd < 0) {
         return;
@@ -111,7 +130,9 @@ static void key_enc_evdev_add_fd(key_enc_evdev_t *ctx, int fd)
         close(fd);
         return;
     }
-    ctx->evdev_fds[ctx->evdev_fd_count++] = fd;
+    int idx = ctx->evdev_fd_count++;
+    ctx->evdev_fds[idx] = fd;
+    ctx->evdev_mono[idx] = mono;
 }
 
 static void key_enc_evdev_scan_all(key_enc_evdev_t *ctx)
@@ -130,13 +151,104 @@ static void key_enc_evdev_scan_all(key_enc_evdev_t *ctx)
         }
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "/dev/input/%s", ent->d_name);
-        int fd = key_enc_evdev_open_one(path, 1);
-        key_enc_evdev_add_fd(ctx, fd);
+        bool mono = false;
+        int fd = key_enc_evdev_open_one(path, 1, &mono);
+        key_enc_evdev_add_fd(ctx, fd, mono);
     }
     closedir(dir);
 
     log_info("key_enc_evdev: scanned %d event device(s) with nav keys",
              ctx->evdev_fd_count);
+}
+
+static uint64_t mono_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000ULL);
+}
+
+static void queue_clear(key_enc_evdev_t *ctx)
+{
+    ctx->q_head = 0;
+    ctx->q_tail = 0;
+    ctx->q_count = 0;
+}
+
+static void queue_push(key_enc_evdev_t *ctx, uint32_t key, bool pressed)
+{
+    if(ctx->q_count >= KEY_ENC_QUEUE_CAP || ctx->q_count >= KEY_ENC_MAX_BACKLOG) {
+        /* 丢弃最老的未消费事件，防止卡顿后大段回放旧按键 */
+        ctx->q_head = (uint8_t)((ctx->q_head + 1u) % KEY_ENC_QUEUE_CAP);
+        ctx->q_count--;
+    }
+    ctx->queue[ctx->q_tail] = (key_enc_event_t){ .key = key, .pressed = pressed };
+    ctx->q_tail = (uint8_t)((ctx->q_tail + 1u) % KEY_ENC_QUEUE_CAP);
+    ctx->q_count++;
+}
+
+static bool queue_pop(key_enc_evdev_t *ctx, key_enc_event_t *out)
+{
+    if(ctx->q_count == 0) {
+        return false;
+    }
+    *out = ctx->queue[ctx->q_head];
+    ctx->q_head = (uint8_t)((ctx->q_head + 1u) % KEY_ENC_QUEUE_CAP);
+    ctx->q_count--;
+    return true;
+}
+
+static void drain_fds_to_queue(key_enc_evdev_t *ctx)
+{
+    struct input_event in;
+    uint64_t now = mono_now_us();
+
+    for(int i = 0; i < ctx->evdev_fd_count; i++) {
+        int fd = ctx->evdev_fds[i];
+        bool mono = ctx->evdev_mono[i];
+        while(read(fd, &in, sizeof(in)) == sizeof(in)) {
+            if(in.type != EV_KEY || in.value == 2) {
+                continue;
+            }
+            /* Short KEY_0 is owned by passport-screen. A held key on the
+             * desktop keeps the original shutdown confirmation on release. */
+            if (in.code == KEY_0) {
+                static uint64_t down[KEY_ENC_EVDEV_MAX_FDS];
+                uint64_t t = (uint64_t)in.input_event_sec * 1000000ULL + in.input_event_usec;
+                if (in.value == 1) down[i] = t;
+                else {
+                    uint64_t begin = down[i];
+                    down[i] = 0;
+                    if (begin && t >= begin + 800000 && t - begin < 10000000) {
+                        int power = open("/sys/class/backlight/backlight/bl_power", O_RDONLY);
+                        char state = 0;
+                        if (power >= 0) {
+                            if (read(power, &state, 1) != 1) state = 0;
+                            close(power);
+                        }
+                        if (state == '0') {
+                            queue_push(ctx, LV_KEY_END, true);
+                            queue_push(ctx, LV_KEY_END, false);
+                        }
+                    }
+                }
+                continue;
+            }
+            int key = key_enc_evdev_process_key(in.code);
+            if(key == 0) {
+                continue;
+            }
+            if(mono && in.value == 1) {
+                uint64_t ev_us = (uint64_t)in.input_event_sec * 1000000ULL +
+                                 (uint64_t)in.input_event_usec;
+                if(now > ev_us && (now - ev_us) > KEY_ENC_STALE_US) {
+                    /* 丢弃超过 250ms 的积压按键，只保留实时点击 */
+                    continue;
+                }
+            }
+            queue_push(ctx, (uint32_t)key, in.value != 0);
+        }
+    }
 }
 
 // 官方文档中说只需要在key_pressed的时候回传data->key
@@ -155,53 +267,39 @@ static void key_enc_evdev_read_cb(lv_indev_t * indev, lv_indev_data_t * data){
         for(int i = 0; i < key_enc_evdev->evdev_fd_count; i++) {
             while(read(key_enc_evdev->evdev_fds[i], &in, sizeof(in)) > 0){ /* drain */ }
         }
+        queue_clear(key_enc_evdev);
         last_key = 0;
         last_state = LV_INDEV_STATE_RELEASED;
         data->key = 0;
         data->state = LV_INDEV_STATE_RELEASED;
+        data->continue_reading = false;
         return;
     }
 
-    for(int i = 0; i < key_enc_evdev->evdev_fd_count; i++) {
-        int fd = key_enc_evdev->evdev_fds[i];
-        while(1){
-            int bytes_read = read(fd, &in, sizeof(in));
-            if(bytes_read <= 0){
-                break; /* 该 fd 暂无数据，试下一个 */
-            }
-            if(in.type != EV_KEY){
-                continue;
-            }
+    drain_fds_to_queue(key_enc_evdev);
 
-            if(in.value == 1) {
-                int key = key_enc_evdev_process_key(in.code);
-                if(key == 0) {
-                    continue; /* 非导航键，忽略 */
-                }
-                data->key = key;
-                data->state = LV_INDEV_STATE_PRESSED;
-                if(key_enc_evdev->input_cb) {
-                    key_enc_evdev->input_cb(data->key);
-                }
-                last_key = data->key;
-                last_state = data->state;
-                return;
-            } else if(in.value == 0) {
-                int key = key_enc_evdev_process_key(in.code);
-                if(key == 0) {
-                    continue;
-                }
-                data->state = LV_INDEV_STATE_RELEASED;
-                data->key = last_key;
-                last_state = data->state;
-                return;
+    key_enc_event_t ev;
+    if(queue_pop(key_enc_evdev, &ev)) {
+        if(ev.pressed) {
+            data->key = ev.key;
+            data->state = LV_INDEV_STATE_PRESSED;
+            last_key = (int)ev.key;
+            last_state = LV_INDEV_STATE_PRESSED;
+            if(key_enc_evdev->input_cb) {
+                key_enc_evdev->input_cb(data->key);
             }
-            /* value==2: 自动重复，忽略 */
+        } else {
+            data->state = LV_INDEV_STATE_RELEASED;
+            data->key = last_key ? last_key : (int)ev.key;
+            last_state = LV_INDEV_STATE_RELEASED;
         }
+        data->continue_reading = (key_enc_evdev->q_count > 0 && !s_muted);
+        return;
     }
 
     data->key = last_key;
     data->state = last_state;
+    data->continue_reading = false;
 }
 
 lv_indev_t * key_enc_evdev_init(key_enc_evdev_t * key_enc_evdev){
@@ -210,16 +308,18 @@ lv_indev_t * key_enc_evdev_init(key_enc_evdev_t * key_enc_evdev){
     lv_indev_set_read_cb(indev, key_enc_evdev_read_cb);
     key_enc_evdev->indev = indev;
     key_enc_evdev->evdev_fd_count = 0;
+    queue_clear(key_enc_evdev);
     lv_indev_set_driver_data(indev, key_enc_evdev);
 
     if(key_enc_evdev->dev_path[0] != '\0') {
         /* 指定路径：不要求 ioctl 过滤（兼容旧用法） */
-        int fd = key_enc_evdev_open_one(key_enc_evdev->dev_path, 0);
+        bool mono = false;
+        int fd = key_enc_evdev_open_one(key_enc_evdev->dev_path, 0, &mono);
         if(fd < 0) {
             log_error("Failed to open evdev file: %s", key_enc_evdev->dev_path);
             return NULL;
         }
-        key_enc_evdev_add_fd(key_enc_evdev, fd);
+        key_enc_evdev_add_fd(key_enc_evdev, fd, mono);
     } else {
         key_enc_evdev_scan_all(key_enc_evdev);
         if(key_enc_evdev->evdev_fd_count == 0) {
@@ -239,5 +339,6 @@ void key_enc_evdev_destroy(key_enc_evdev_t * key_enc_evdev){
         }
     }
     key_enc_evdev->evdev_fd_count = 0;
+    queue_clear(key_enc_evdev);
     lv_indev_delete(key_enc_evdev->indev);
 }

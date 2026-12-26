@@ -142,7 +142,14 @@ void ui_backend_init(void *prts, void *apps)
 }
 
 // ================= 通用 =================
-const char *ui_backend_version(void) { return APP_VERSION_STRING; }
+const char *ui_backend_version(void)
+{
+    if (EPASS_GIT_VERSION[0] != '\0')
+        return APP_VERSION_STRING;
+    if (APP_VERSION[0] != '\0')
+        return APP_VERSION;
+    return "v0.6";
+}
 
 // ================= 亮度 / 设置 (原 actions_settings.c) =================
 int32_t ui_backend_brightness_get(void) { return g_settings.brightness; }
@@ -243,7 +250,7 @@ int32_t ui_backend_nand_percent(void)
 }
 int32_t ui_backend_sd_percent(void)
 {
-    if (!is_sdcard_inserted()) return 0;
+    if (!is_sd_mounted()) return 0;
     uint64_t total = fs_total(SD_MOUNT_POINT);
     if (!total) return 0;
     return (int32_t)(((total - fs_avail(SD_MOUNT_POINT)) * 100) / total);
@@ -260,30 +267,62 @@ const char *ui_backend_nand_label(void)
 const char *ui_backend_sd_label(void)
 {
     static char buf[128], used[32], tot[32];
-    if (!is_sdcard_inserted()) return "SD卡不存在";
+    if (!is_sd_mounted()) return "SD卡未挂载";
     uint64_t total = fs_total(SD_MOUNT_POINT);
+    if (!total) return "SD卡未挂载";
     fmt_size(total - fs_avail(SD_MOUNT_POINT), used, sizeof(used));
     fmt_size(total, tot, sizeof(tot));
     snprintf(buf, sizeof(buf), "%s/%s", used, tot);
     return buf;
 }
 
-static int read_head_lines(const char *path, char *ret, size_t sz, int n)
+static void read_meminfo_summary(char *out, size_t sz)
 {
-    FILE *fp = fopen(path, "r");
-    if (!fp) return -1;
+    FILE *fp = fopen("/proc/meminfo", "r");
+    if (!fp) { snprintf(out, sz, "未知"); return; }
+    unsigned long total_kb = 0, avail_kb = 0, free_kb = 0;
     char line[128];
-    size_t used = 0;
-    int cnt = 0;
     while (fgets(line, sizeof(line), fp)) {
-        size_t len = strlen(line);
-        if (used + len < sz) { memcpy(ret + used, line, len); used += len; ret[used] = '\0'; }
-        else break;
-        for (size_t i = 0; i < len; i++) if (line[i] == '\n') { if (++cnt >= n) goto done; }
+        if (!strncmp(line, "MemTotal:", 9)) sscanf(line + 9, "%lu", &total_kb);
+        else if (!strncmp(line, "MemAvailable:", 13)) sscanf(line + 13, "%lu", &avail_kb);
+        else if (!strncmp(line, "MemFree:", 8)) sscanf(line + 8, "%lu", &free_kb);
     }
-done:
     fclose(fp);
-    return cnt;
+    if (!avail_kb) avail_kb = free_kb;
+    if (total_kb)
+        snprintf(out, sz, "可用 %lu MB / %lu MB", (avail_kb + 512) / 1024, (total_kb + 512) / 1024);
+    else
+        snprintf(out, sz, "未知");
+}
+
+static void read_os_summary(char *out, size_t sz)
+{
+    FILE *fp = fopen("/etc/os-release", "r");
+    char ver[48] = "", ver_id[48] = "";
+    if (fp) {
+        char line[128];
+        while (fgets(line, sizeof(line), fp)) {
+            size_t len = strlen(line);
+            while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+            if (!strncmp(line, "VERSION=", 8)) {
+                const char *v = line + 8;
+                if (*v == '"') v++;
+                snprintf(ver, sizeof(ver), "%s", v);
+                size_t l = strlen(ver);
+                if (l && ver[l - 1] == '"') ver[l - 1] = '\0';
+            } else if (!strncmp(line, "VERSION_ID=", 11)) {
+                snprintf(ver_id, sizeof(ver_id), "%s", line + 11);
+            }
+        }
+        fclose(fp);
+    }
+    if (!strcmp(ver, "unknown")) ver[0] = '\0';
+    if (ver[0] && ver_id[0])
+        snprintf(out, sz, "ArkEPassOS %s (BR %s)", ver, ver_id);
+    else if (ver_id[0])
+        snprintf(out, sz, "ArkEPassOS (BR %s)", ver_id);
+    else
+        snprintf(out, sz, "ArkEPassOS");
 }
 
 static const uint32_t crc_table[256] = {
@@ -342,16 +381,18 @@ const char *ui_backend_sysinfo_text(void)
         return buf;
     }
     call_cnt = 1;
-    char mem[512] = {0}, os[512] = {0};
-    read_head_lines("/proc/meminfo", mem, sizeof(mem), 3);
-    read_head_lines("/etc/os-release", os, sizeof(os), 2);
+    char mem[64] = {0}, os[96] = {0};
+    read_meminfo_summary(mem, sizeof(mem));
+    read_os_summary(os, sizeof(os));
     snprintf(buf, sizeof(buf),
-             "罗德岛电子通行认证程序-代号:%s\n"
-             "版本号: %s 校验码: %08X\n"
-             "程序生成时间: %s\n"
-             "%s%s%s",
-             APP_SUBCODENAME, APP_VERSION_STRING, crc32_file("/proc/self/exe"),
-             COMPILE_TIME, mem, os, APP_ABOUT_MSG);
+             APP_PROJECT_NAME " · %s\n"
+             "版本: %s  校验: %08X\n"
+             "编译: %s\n"
+             "内存: %s\n"
+             "系统: %s\n"
+             "作者: littlebird · 原作: 白银 等 (GPLv3)",
+             APP_SUBCODENAME, ui_backend_version(), crc32_file("/proc/self/exe"),
+             COMPILE_TIME, mem, os);
     return buf;
 }
 
@@ -380,7 +421,11 @@ bool ui_backend_oplist_get(int idx, ui_op_entry_t *out)
 int ui_backend_oplist_current(void) { return s_prts ? s_prts->operator_index : 0; }
 void ui_backend_oplist_select(int idx)
 {
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (s_prts) prts_choose_wallpaper(s_prts, idx);
+#else
     if (s_prts) prts_request_set_operator(s_prts, idx);
+#endif
 }
 void ui_backend_oplist_refresh(void)
 {
@@ -396,6 +441,22 @@ void ui_backend_oplist_save_order(void)
 }
 
 // ================= 应用列表 (原 actions_apps.c) =================
+#include <sys/statvfs.h>
+extern const char *passport_scan_error(void);
+const char *ui_backend_applist_error(void)
+{
+    static char text[480];
+    const char *first = passport_scan_error();
+    struct statvfs fs;
+    if (!s_apps) return "启动器尚未就绪";
+    if (!statvfs("/overlay", &fs)) {
+        unsigned long long kb = (unsigned long long)fs.f_bavail * fs.f_frsize / 1024;
+        snprintf(text, sizeof text, "应用列表为空\n%s\n可写区剩余 %llu KiB",
+                 *first ? first : "/app 未发现有效目录", kb);
+        return text;
+    }
+    return *first ? first : "/app 未发现有效目录";
+}
 int ui_backend_applist_count(void) { return s_apps ? s_apps->app_count : 0; }
 void ui_backend_reload_applist(void) { if (s_apps) apps_reload(s_apps); }
 bool ui_backend_applist_get(int idx, ui_app_entry_t *out)
@@ -410,6 +471,20 @@ bool ui_backend_applist_get(int idx, ui_app_entry_t *out)
     else                                out->state = UI_APP_FG;
     return true;
 }
+#ifdef EPASS_WALLPAPER_AUDIO
+#include "wp_session.h"
+int ui_backend_wallpaper_manager(void)
+{
+    uuid_t id;
+    if (!s_apps || uuid_parse(WP_MANAGER_UUID,&id)) return -1;
+    for (int i=0; i<s_apps->app_count; ++i) {
+        app_entry_t *a = &s_apps->apps[i];
+        if (a->type == APP_TYPE_FOREGROUND && a->source == APP_SOURCE_NAND &&
+            uuid_compare(&a->uuid,&id)) return i;
+    }
+    return -1;
+}
+#endif
 void ui_backend_applist_select(int idx)
 {
     if (!s_apps || idx < 0 || idx >= s_apps->app_count) return;

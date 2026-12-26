@@ -20,6 +20,9 @@
 #include "utils/misc.h"
 #include "utils/respath.h"
 #include "ui/ipc_helper.h"
+#ifdef EPASS_WALLPAPER_AUDIO
+#include "wp_session.h"
+#endif
 
 extern settings_t g_settings;
 
@@ -86,11 +89,35 @@ inline static int get_switch_target_index(prts_t* prts){
 
 extern mediaplayer_t g_mediaplayer;
 
+#ifdef EPASS_WALLPAPER_AUDIO
+#include "wp_asset.h"
+#endif
+static int play_wallpaper_video(const prts_video_t *video)
+{
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (video->view_grid.columns) {
+        /* Preferences may have changed in the app after the last library scan.
+         * mp_prepare_and_spawn copies the grid before creating worker threads. */
+        wallpaper_grid_t grid = video->view_grid;
+        wp_options_t p = wp_options_load(grid.uuid, video->path,
+                                         (wp_options_t){grid.recenter, grid.sensitivity, 0});
+        grid.recenter = p.recenter;
+        grid.sensitivity = p.sensitivity;
+        /* Pose-controlled frames have no timeline for embedded audio. */
+        return mediaplayer_play_wallpaper_grid(&g_mediaplayer, video->path, &grid,
+                                               video->audio_path[0] ? video->audio_path : NULL);
+    }
+    if (video->embedded_audio || video->audio_path[0])
+        return mediaplayer_play_wallpaper_audio(&g_mediaplayer, video->path, video->audio_path);
+#endif
+    return mediaplayer_play_video(&g_mediaplayer, video->path);
+}
+
 static void set_video_cb(void* userdata,bool is_last){
     log_trace("set_video_cb");
     prts_video_t* data = (prts_video_t*)userdata;
     mediaplayer_stop(&g_mediaplayer);
-    if(mediaplayer_play_video(&g_mediaplayer, data->path) != 0){
+    if(play_wallpaper_video(data) != 0){
         log_error("play_video failed: %s", data->path);
         ui_warning(UI_WARNING_VIDEO_DECODE_ERROR);
     }
@@ -102,7 +129,7 @@ static void set_video_mount_layer_cb(void* userdata,bool is_last){
     prts_video_t* data = (prts_video_t*)userdata;
     mediaplayer_stop(&g_mediaplayer);
     // 失败也要照常挂层：mount 是过渡编排的一环，跳过会让 overlay 卡在中段
-    if(mediaplayer_play_video(&g_mediaplayer, data->path) != 0){
+    if(play_wallpaper_video(data) != 0){
         log_error("play_video failed: %s", data->path);
         ui_warning(UI_WARNING_VIDEO_DECODE_ERROR);
     }
@@ -677,11 +704,18 @@ static void prts_tick_cb(void* userdata,bool is_last){
     // 如果 这一次tick中 需要处理多个干员切换，我们只处理最后一次
     // 以防止切换堆叠到一起的情况。
     int target_operator_index = -1;
+#ifdef EPASS_WALLPAPER_AUDIO
+    bool user_selection = false;
+#endif
 
     // 处理所有的对普瑞塞斯的请求。
     while(spsc_bq_try_pop(&prts->req_queue, (void**)&req) == 0){
         switch(req->type){
+            case PRTS_REQUEST_USER_WALLPAPER:
             case PRTS_REQUEST_SET_OPERATOR:
+#ifdef EPASS_WALLPAPER_AUDIO
+                user_selection = req->type == PRTS_REQUEST_USER_WALLPAPER;
+#endif
                 target_operator_index = req->operator_index;
                 break;
             case PRTS_REQUEST_RELOAD_ASSETS:
@@ -690,6 +724,11 @@ static void prts_tick_cb(void* userdata,bool is_last){
                     spsc_bq_push(&prts->req_queue, (void *)req);
                     return;
                 }
+                /* A scan invalidates any queued positional selection. */
+                target_operator_index = -1;
+#ifdef EPASS_WALLPAPER_AUDIO
+                user_selection = false;
+#endif
                 prts_reload_assets(prts, false);
                 // 素材回来了：若之前因片源丢失挂起，解除并重开当前干员。
                 // 注意 reload 在旧干员 uuid 已不存在时内部已 switch_operator(0)，
@@ -760,9 +799,21 @@ static void prts_tick_cb(void* userdata,bool is_last){
         target_operator_index = get_switch_target_index(prts);
     }
 
+    if (target_operator_index < 0 || target_operator_index >= prts->operator_count) {
+        settings_unlock(&g_settings);
+        return;
+    }
+#ifdef EPASS_WALLPAPER_AUDIO
+    wp_id_t selected;
+    if (user_selection) uuid_format(&prts->operators[target_operator_index].uuid,selected);
+#endif
     switch_operator(prts, target_operator_index);
 
     settings_unlock(&g_settings);
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (user_selection && !wp_desktop_save(selected))
+        log_warn("could not save selected wallpaper");
+#endif
 
     return;
 }
@@ -810,6 +861,35 @@ int prts_operators_reserve(prts_t* prts, int need){
     return 0;
 }
 
+#ifdef EPASS_WALLPAPER_AUDIO
+static void wallpaper_snapshot(prts_t *prts, wp_session_t *s)
+{
+    _Static_assert(PRTS_OPERATORS_MAX <= WP_LIMIT,"wallpaper session too small");
+    memset(s,0,sizeof *s);
+    for (int i=0; i<prts->operator_count; ++i)
+        uuid_format(&prts->operators[i].uuid,s->order[i]);
+}
+
+bool prts_prepare_wallpaper_manager(prts_t *prts)
+{
+    if (!prts || prts->operator_index < 0 || prts->operator_index >= prts->operator_count)
+        return false;
+    wp_session_t s;
+    wallpaper_snapshot(prts,&s);
+    strcpy(s.current,s.order[prts->operator_index]);
+    return wp_session_begin(&s);
+}
+
+void prts_choose_wallpaper(prts_t *prts, int index)
+{
+    if (index < 0 || index >= prts->operator_count) return;
+    prts_request_t *req = malloc(sizeof *req);
+    if (!req) return;
+    *req = (prts_request_t){.type=PRTS_REQUEST_USER_WALLPAPER,.operator_index=index,.on_heap=true};
+    spsc_bq_push(&prts->req_queue,req);
+}
+#endif
+
 void prts_init(prts_t* prts, overlay_t* overlay){
     log_info("==> PRTS Initializing...");
     prts->overlay = overlay;
@@ -829,7 +909,12 @@ void prts_init(prts_t* prts, overlay_t* overlay){
     // 进行第一次干员切换
     prts->state = PRTS_STATE_IDLE;
     prts->operator_index = 0;
-    switch_operator(prts, 0);
+#ifdef EPASS_WALLPAPER_AUDIO
+    wp_session_t available;
+    wallpaper_snapshot(prts,&available);
+    prts->operator_index = wp_desktop_resume(&available);
+#endif
+    if (prts->operator_count) switch_operator(prts, prts->operator_index);
     
     prts_timer_create(
         &prts->timer_handle, 

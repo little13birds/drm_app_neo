@@ -1,6 +1,9 @@
 #include "prts/prts.h"
 #include "prts/operators.h"
 #include "utils/cJSON.h"
+#ifdef EPASS_WALLPAPER_AUDIO
+#include "wp_asset.h"
+#endif
 #include "utils/stb_image.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -427,6 +430,31 @@ static int operator_try_load_inner(prts_t *prts,prts_operator_entry_t* operator,
 
 
     // ===== loop / intro videos =====
+#ifdef EPASS_WALLPAPER_AUDIO
+    wp_asset_t asset;
+    const char *invalid = wp_parse_package(json, path, &asset);
+    if (invalid) {
+        parse_log_file(prts->parse_log_f, path, (char *)invalid, PARSE_LOG_ERROR);
+        cJSON_Delete(json);
+        return -1;
+    }
+    prts_video_t *v = &operator->loop_video;
+    _Static_assert(sizeof(v->path) >= WP_MEDIA_PATH && sizeof(v->audio_path) >= WP_MEDIA_PATH,
+                   "wallpaper paths must fit");
+    strcpy(v->path, asset.video);
+    strcpy(v->audio_path, asset.audio);
+    v->embedded_audio = asset.embedded;
+    if (asset.missing_audio)
+        parse_log_file(prts->parse_log_f, path, "loop.audio unavailable; silent playback", PARSE_LOG_WARN);
+    if (asset.grid.columns) {
+        v->view_grid = (wallpaper_grid_t){
+            .columns = asset.grid.columns, .rows = asset.grid.rows, .center = asset.grid.center,
+            .tilt_deg = asset.grid.tilt_deg, .rotated_clockwise = asset.grid.rotated_clockwise,
+            .recenter = asset.defaults.recenter, .sensitivity = asset.defaults.sensitivity
+        };
+        strcpy(v->view_grid.uuid, asset.uuid);
+    }
+#else
     cJSON *loop = cJSON_GetObjectItem(json, "loop");
     if (!loop || !cJSON_IsObject(loop)) {
         parse_log_file(prts->parse_log_f, path, "缺少对象 loop", PARSE_LOG_ERROR);
@@ -446,6 +474,7 @@ static int operator_try_load_inner(prts_t *prts,prts_operator_entry_t* operator,
         return -1;
     }
 
+#endif
     cJSON *intro = cJSON_GetObjectItem(json, "intro");
     if (!intro || !cJSON_IsObject(intro)) {
         operator->intro_video.enabled = false;
@@ -675,8 +704,17 @@ int prts_operator_scan_assets(prts_t *prts,char* dirpath,prts_source_t source){
             break;
         }
 
-        join_path(path, sizeof(path), dirpath, entry->d_name);
+        if (strlen(sub) >= sizeof(path)) continue;
+        strcpy(path, sub);
         if (prts_operator_try_load(prts, &prts->operators[prts->operator_count], path, source, prts->operator_count) == 0) {
+            prts_operator_entry_t *added = &prts->operators[prts->operator_count];
+            int i = 0;
+            while (i < prts->operator_count && !uuid_compare(&added->uuid,&prts->operators[i].uuid)) ++i;
+            if (i != prts->operator_count) {
+                parse_log_file(prts->parse_log_f, path, "duplicate wallpaper uuid", PARSE_LOG_WARN);
+                prts_operator_entry_free(added);
+                continue;
+            }
             prts->operator_count++;
         }
         else{

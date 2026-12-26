@@ -34,6 +34,10 @@
 #include "vdec/vdec_v4l2.h"
 #include "vdec/sdrot.h"
 
+#ifdef EPASS_WALLPAPER_AUDIO
+#include "video_audio.h"
+#endif
+
 #define mp_get_now_us get_now_us
 
 /* 设备后端的会话私有状态（mediaplayer_t.priv） */
@@ -61,6 +65,16 @@ typedef struct {
     pthread_t          pacer_thread;
     bool               pacer_started;
     unsigned int       smooth_bufs;
+#ifdef EPASS_WALLPAPER_AUDIO
+    wallpaper_grid_t    grid;
+    wallpaper_grid_state_t grid_state;
+    vp_audio_t         *audio;
+    bool                audio_independent;
+    bool                audio_started;
+    bool                audio_boundary[VDEC_MAX_CAP_BUFS];
+    atomic_int          audio_paused;
+    atomic_uint         audio_volume;
+#endif
 } mp_dev_priv_t;
 
 // main.c 提供，按解码尺寸记录 video 层挂载几何(720 档旧素材走 DEFE 放大)
@@ -312,6 +326,20 @@ static int mp_flip_output(mediaplayer_t *mp, int cap_slot)
     return k;
 }
 
+#ifdef EPASS_WALLPAPER_AUDIO
+static void mp_wallpaper_frame_audio(mp_dev_priv_t *p, const drm_warpper_queue_item_t *item)
+{
+    if (!p->audio)
+        return;
+    unsigned slot = ((uintptr_t)item->userdata & 0xffu) - 1u;
+    if (slot < VDEC_MAX_CAP_BUFS && p->audio_boundary[slot] &&
+        (!p->audio_independent || !p->audio_started)) {
+        vp_audio_anchor(p->audio, 0);
+        p->audio_started = true;
+    }
+}
+#endif
+
 /*
  * pacer 线程(仅 smooth_bufs>0 时存在)：smooth_q → drm 显示队列，定速。
  *
@@ -350,6 +378,10 @@ static void *mp_pacer_thread(void *param)
             pthread_rwlock_unlock(&mp->thread.rwlock);
         }
 
+#ifdef EPASS_WALLPAPER_AUDIO
+        if (!draining)
+            mp_wallpaper_frame_audio(p, item);
+#endif
         drm_warpper_enqueue_display_item(mp->drm_warpper,
                                          DRM_WARPPER_LAYER_VIDEO, item);
 #ifdef MP_TIMING_DEBUG
@@ -479,6 +511,13 @@ static void *mp_decode_thread(void *param)
     mp_dev_priv_t *p = (mp_dev_priv_t *)mp->priv;
     unsigned int sample_idx = 0;
     bool pending_flush = false;
+#ifdef EPASS_WALLPAPER_AUDIO
+    bool first_output = true;
+    bool grid_mode = p->grid.columns != 0;
+    unsigned last_view = UINT32_MAX;
+    uint64_t next_probe = 0, next_flip = 0;
+    unsigned desired = p->grid.center;
+#endif
     long long next_frame_time = 0;
     int out;
 
@@ -501,11 +540,52 @@ static void *mp_decode_thread(void *param)
          * 档期 ~2 个 VE 周期(曾表现为每 GOP 一次 ~100ms 定格)。
          */
 
+#ifdef EPASS_WALLPAPER_AUDIO
+        if (grid_mode) {
+            uint64_t now = get_mono_us();
+            if (now >= next_probe) {
+                int cal = atomic_load(&mp->wallpaper_calibration);
+                if (cal != MP_GRID_CAL_WAIT_UI) {
+                    desired = wallpaper_grid_sample(&p->grid_state, &p->grid, now / 1000,
+                                                    cal == MP_GRID_CAL_SKIP);
+                    if (cal >= MP_GRID_CAL_OFFLINE && cal < IMU_CALIBRATION_SAMPLES) {
+                        int progress = p->grid_state.online
+                            ? (int)p->grid_state.attitude.still_samples : MP_GRID_CAL_OFFLINE;
+                        atomic_compare_exchange_strong(&mp->wallpaper_calibration, &cal, progress);
+                    }
+                }
+                next_probe = now + 10000;
+            }
+            if (last_view == desired || now < next_flip) {
+                uint64_t wake = next_probe;
+                if (last_view != desired && next_flip < wake)
+                    wake = next_flip;
+                uint64_t elapsed_now = get_mono_us();
+                if (wake > elapsed_now)
+                    usleep(wake - elapsed_now);
+                continue;
+            }
+            struct h264_slice_hdr hdr;
+            int rc = mp_decode_au(mp, desired, &hdr);
+            if (rc == MP_DECODE_SOURCE_LOST)
+                goto source_lost;
+            if (rc != 0 || !hdr.idr)
+                goto decode_error;
+            out = h264_dpb_next_output(&p->dpb, true);
+            last_view = desired;
+            next_flip = now + 33333; /* At most 30 new views per second. */
+        } else
+#endif
+        {
         /* GOP 边界(素材回绕)先按 flush 逐帧排空 DPB */
         if (pending_flush) {
             out = h264_dpb_next_output(&p->dpb, true);
-            if (out < 0)
+            if (out < 0) {
                 pending_flush = false;
+#ifdef EPASS_WALLPAPER_AUDIO
+                first_output = true;
+#endif
+            }
         } else {
             out = h264_dpb_next_output(&p->dpb, false);
         }
@@ -556,6 +636,8 @@ static void *mp_decode_thread(void *param)
             out = h264_dpb_next_output(&p->dpb, false);
         }
 
+        }
+
         /* flush 刚排空：立即回到顶部从 sample 0 续喂，不空烧一个档期 */
         if (out < 0)
             continue;
@@ -572,6 +654,13 @@ static void *mp_decode_thread(void *param)
         if (!item)
             goto decode_error;
 
+#ifdef EPASS_WALLPAPER_AUDIO
+        if (p->audio) {
+            unsigned slot = ((uintptr_t)item->userdata & 0xffu) - 1u;
+            p->audio_boundary[slot] = first_output;
+            first_output = false;
+        }
+#endif
         if (p->smooth_bufs) {
             /* 交 pacer 定速。ring 满则在此阻塞 = 解码限速阀；
              * 非 0 返回 = 队列已关，stop 中 */
@@ -583,8 +672,14 @@ static void *mp_decode_thread(void *param)
         } else {
             /* 无储备档：自己睡档期再上屏，与拆出 pacer 前逐字等价，
              * 一格 capture 都不多占 */
-            mp_pace_wait(mp, &next_frame_time);
+#ifdef EPASS_WALLPAPER_AUDIO
+            if (!grid_mode)
+#endif
+                mp_pace_wait(mp, &next_frame_time);
             mp_reclaim_free_items(mp);
+#ifdef EPASS_WALLPAPER_AUDIO
+            mp_wallpaper_frame_audio(p, item);
+#endif
             drm_warpper_enqueue_display_item(mp->drm_warpper,
                                              DRM_WARPPER_LAYER_VIDEO, item);
         }
@@ -598,6 +693,10 @@ static void *mp_decode_thread(void *param)
     return NULL;
 
 decode_error:
+#ifdef EPASS_WALLPAPER_AUDIO
+    atomic_store(&mp->wallpaper_calibration, MP_GRID_CAL_INACTIVE);
+    atomic_store(&p->audio_paused, 1);
+#endif
     pthread_rwlock_wrlock(&mp->thread.rwlock);
     mp->thread.state |= MEDIAPLAYER_DECODER_ERROR | MEDIAPLAYER_DECODER_EXIT;
     pthread_rwlock_unlock(&mp->thread.rwlock);
@@ -606,6 +705,10 @@ decode_error:
     return NULL;
 
 source_lost:
+#ifdef EPASS_WALLPAPER_AUDIO
+    atomic_store(&mp->wallpaper_calibration, MP_GRID_CAL_INACTIVE);
+    atomic_store(&p->audio_paused, 1);
+#endif
     /* 片源(通常 SD 上的视频)读取失败：干净停解码，额外置 SOURCE_LOST 供上层区分 */
     pthread_rwlock_wrlock(&mp->thread.rwlock);
     mp->thread.state |= MEDIAPLAYER_SOURCE_LOST | MEDIAPLAYER_DECODER_ERROR | MEDIAPLAYER_DECODER_EXIT;
@@ -623,6 +726,14 @@ static void mp_close_session(mediaplayer_t *mp)
     if (!mp->session_open)
         return;
 
+#ifdef EPASS_WALLPAPER_AUDIO
+    vp_audio_close(p->audio);
+    p->audio = NULL;
+    if (p->grid_state.online)
+        imu_sensor_close(&p->grid_state.sensor);
+    p->grid_state = (wallpaper_grid_state_t){0};
+    atomic_store(&mp->wallpaper_calibration, MP_GRID_CAL_INACTIVE);
+#endif
     /* fb_ids 在翻转链下索引翻转池,否则索引解码 cap;按对应数量回收 */
     {
         unsigned int fb_n = p->yflip ? p->flip_count : p->vdec.cap_count;
@@ -659,6 +770,9 @@ int mediaplayer_init(mediaplayer_t *mp, drm_warpper_t *drm_warpper)
         log_error("mediaplayer priv alloc failed");
         return -1;
     }
+#ifdef EPASS_WALLPAPER_AUDIO
+    atomic_init(&mp->wallpaper_calibration, MP_GRID_CAL_INACTIVE);
+#endif
     pthread_rwlock_init(&mp->thread.rwlock, NULL);
     atomic_store(&mp->running, 0);
     mp->drm_warpper = drm_warpper;
@@ -715,7 +829,8 @@ static bool mp_detect_yflip(void)
 }
 
 /* play_video/start 的公共段：input_path 已就绪 */
-static int mp_prepare_and_spawn(mediaplayer_t *mp)
+static int mp_prepare_and_spawn(mediaplayer_t *mp, const char *audio_path,
+                                const wallpaper_grid_t *grid)
 {
     mp_dev_priv_t *p = (mp_dev_priv_t *)mp->priv;
     char video_path[32], media_path[32];
@@ -746,6 +861,23 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
         log_error("max sample %u exceeds output buffer", p->demux.max_sample_size);
         goto error;
     }
+
+#ifdef EPASS_WALLPAPER_AUDIO
+    p->grid = grid ? *grid : (wallpaper_grid_t){0};
+    if (grid) {
+        if (grid->columns * grid->rows != p->demux.samples_count ||
+            grid->center >= p->demux.samples_count)
+            goto error;
+        for (unsigned j = 0; j < p->demux.samples_count; ++j) {
+            if (!p->demux.samples[j].sync) {
+                log_error("wallpaper grid requires every picture to be an IDR");
+                goto error;
+            }
+        }
+    }
+#else
+    (void)grid;
+#endif
 
     h264_parser_init(&p->parser);
     if (h264_parser_parse_avcc(&p->parser, p->demux.extradata,
@@ -814,7 +946,7 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
         }
         /* 平滑储备是解码正确性预算之外的额外格，钳制之后再叠 —— 否则大内存
          * 机型的储备会被 720 档的 cap_max 吃掉，等于白配 */
-        p->smooth_bufs = mp_smooth_bufs();
+        p->smooth_bufs = grid ? 0 : mp_smooth_bufs();
         if (cap_count + p->smooth_bufs > VDEC_MAX_CAP_BUFS)
             p->smooth_bufs = VDEC_MAX_CAP_BUFS - cap_count;
         cap_count += p->smooth_bufs;
@@ -896,6 +1028,23 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp)
              mp->display_width, mp->display_height, max_ref, cap_count,
              p->smooth_bufs, p->yflip, p->flip_count, mp->frame_duration_us);
 
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (grid)
+        atomic_store(&mp->wallpaper_calibration, MP_GRID_CAL_WAIT_UI);
+    atomic_init(&p->audio_paused, 0);
+    atomic_init(&p->audio_volume, 20);
+    p->audio_started = false;
+    if (audio_path) {
+        p->audio_independent = audio_path[0] != '\0';
+        p->audio = p->audio_independent
+            ? vp_audio_open_loop(audio_path, &p->audio_paused, &p->audio_volume)
+            : vp_audio_open(mp->input_path, &p->audio_paused, &p->audio_volume);
+        if (!p->audio)
+            log_warn("wallpaper audio unavailable; playing without sound");
+    }
+#else
+    (void)audio_path;
+#endif
     atomic_store(&mp->running, 1);
 
     /* pacer 先起：它阻塞等首帧，解码线程一出帧就有人接 */
@@ -928,7 +1077,8 @@ error:
     return -1;
 }
 
-int mediaplayer_play_video(mediaplayer_t *mp, const char *file)
+static int mp_play(mediaplayer_t *mp, const char *file, const char *audio_path,
+                   const wallpaper_grid_t *grid)
 {
     if (!mp || !file) {
         log_error("invalid params");
@@ -942,8 +1092,26 @@ int mediaplayer_play_video(mediaplayer_t *mp, const char *file)
 
     snprintf(mp->input_path, sizeof(mp->input_path), "%s", file);
 
-    return mp_prepare_and_spawn(mp);
+    return mp_prepare_and_spawn(mp, audio_path, grid);
 }
+
+int mediaplayer_play_video(mediaplayer_t *mp, const char *file)
+{
+    return mp_play(mp, file, NULL, NULL);
+}
+
+#ifdef EPASS_WALLPAPER_AUDIO
+int mediaplayer_play_wallpaper_audio(mediaplayer_t *mp, const char *file, const char *audio_path)
+{
+    return mp_play(mp, file, audio_path, NULL);
+}
+
+int mediaplayer_play_wallpaper_grid(mediaplayer_t *mp, const char *file,
+                                   const wallpaper_grid_t *grid, const char *audio_path)
+{
+    return mp_play(mp, file, audio_path, grid);
+}
+#endif
 
 int mediaplayer_stop(mediaplayer_t *mp)
 {
@@ -1030,7 +1198,7 @@ int mediaplayer_start(mediaplayer_t *mp)
 
     snprintf(mp->input_path, sizeof(mp->input_path), "%s", mp->video_path);
 
-    int ret = mp_prepare_and_spawn(mp);
+    int ret = mp_prepare_and_spawn(mp, NULL, NULL);
     if (ret != 0) {
         return ret;
     }

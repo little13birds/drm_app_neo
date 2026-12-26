@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 
 #include "driver/drm_warpper.h"
+#include "render/wallpaper_grid.h"
 
 /* native output frame size; 720 档另接受 VIDEO_LEGACY_* 旧素材(DEFE 放大) */
 #define MEDIAPLAYER_FRAME_WIDTH   VIDEO_WIDTH
@@ -39,6 +40,9 @@ typedef struct {
     char                 video_path[256];
     atomic_int           running;
     uint32_t             frame_duration_us;
+#ifdef EPASS_WALLPAPER_AUDIO
+    atomic_int           wallpaper_calibration;
+#endif
 
     /* 未从 free_queue 回流的帧 item 数；stop 时据此等待离屏 */
     int                  items_in_flight;
@@ -68,6 +72,20 @@ int mediaplayer_destroy(mediaplayer_t *mediaplayer);
 
 /* start looping playback of an mp4 file (non-blocking) */
 int mediaplayer_play_video(mediaplayer_t *mediaplayer, const char *file);
+
+#ifdef EPASS_WALLPAPER_AUDIO
+/* Nonnegative values are the number of still samples collected. */
+enum {
+    MP_GRID_CAL_INACTIVE = -4,
+    MP_GRID_CAL_SKIP = -3,
+    MP_GRID_CAL_WAIT_UI = -2,
+    MP_GRID_CAL_OFFLINE = -1,
+};
+/* An empty audio_path selects the embedded AAC track. */
+int mediaplayer_play_wallpaper_audio(mediaplayer_t *mp, const char *video_path, const char *audio_path);
+int mediaplayer_play_wallpaper_grid(mediaplayer_t *mp, const char *video_path,
+                                   const wallpaper_grid_t *grid, const char *audio_path);
+#endif
 
 /* stop current decoding if running */
 int mediaplayer_stop(mediaplayer_t *mediaplayer);

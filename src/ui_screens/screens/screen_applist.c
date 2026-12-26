@@ -216,9 +216,11 @@ lv_obj_t *screen_applist_create(void)
 
     if (self.total == 0) {
         lv_obj_t *empty = lv_label_create(root);
-        lv_obj_set_pos(empty, S(67), S(203));
+        lv_obj_set_pos(empty, S(20), S(115));
+        lv_obj_set_width(empty, S(320));
         add_style_label_large(empty);
-        lv_label_set_text(empty, "设备内没有应用程序\n请将程序安装到\n/app");
+        lv_label_set_long_mode(empty, LV_LABEL_LONG_WRAP);
+        lv_label_set_text(empty, ui_backend_applist_error());
     } else {
         self.scroll = lv_obj_create(root);
         lv_obj_set_pos(self.scroll, 0, S(40));

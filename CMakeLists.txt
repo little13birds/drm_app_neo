@@ -22,8 +22,16 @@ if(GIT_FOUND)
       ERROR_QUIET
   )
 else()
-  set(GIT_TAG "unknown")
-  set(GIT_COMMIT "unknown")
+  set(GIT_TAG "v0.6")
+  set(GIT_COMMIT "")
+endif()
+if(DEFINED EPASS_OVERRIDE_TAG AND NOT EPASS_OVERRIDE_TAG STREQUAL "")
+  set(GIT_TAG "${EPASS_OVERRIDE_TAG}")
+elseif(NOT GIT_TAG OR GIT_TAG STREQUAL "")
+  set(GIT_TAG "v0.6")
+endif()
+if(DEFINED EPASS_OVERRIDE_COMMIT)
+  set(GIT_COMMIT "${EPASS_OVERRIDE_COMMIT}")
 endif()
 message(STATUS "Git tag: ${GIT_TAG}")
 message(STATUS "Git commit: ${GIT_COMMIT}")
@@ -269,6 +277,32 @@ function(add_epass_target name screen_define)
     ${FREETYPE_LIBRARIES}
     lvgl
   )
+  if(PASSPORT_AUDIO_APP_SOURCE AND PASSPORT_FAAD_BUILD)
+    set(wp_source "${PASSPORT_AUDIO_APP_SOURCE}/wallpaper_3d/src/asset")
+    target_sources(${name} PRIVATE "${wp_source}/wp_asset.c")
+    target_include_directories(${name} PRIVATE "${wp_source}" "${CMAKE_CURRENT_SOURCE_DIR}/src/utils")
+    set(audio_source "${PASSPORT_AUDIO_APP_SOURCE}/sonix_music/src/audio")
+    target_sources(${name} PRIVATE
+      src/render/wallpaper_grid.c
+      src/ui_screens/screens/screen_cursor.c
+      "${PASSPORT_AUDIO_APP_SOURCE}/imu_cube/src/attitude.c"
+      "${PASSPORT_AUDIO_APP_SOURCE}/imu_cube/src/sensor.c"
+      "${PASSPORT_AUDIO_APP_SOURCE}/common/epass_motion/epass_imu_cursor.c"
+      "${PASSPORT_AUDIO_APP_SOURCE}/video_player/src/player/video_audio.c"
+      "${audio_source}/aac_m4a.c"
+      "${audio_source}/gain.c")
+    target_include_directories(${name} PRIVATE
+      "${PASSPORT_AUDIO_APP_SOURCE}/video_player/src/player"
+      "${audio_source}" "${PASSPORT_FAAD_BUILD}/include"
+      "${PASSPORT_AUDIO_APP_SOURCE}/imu_cube/src"
+      "${PASSPORT_AUDIO_APP_SOURCE}/common/epass_motion")
+    set(wp_storage "${PASSPORT_AUDIO_APP_SOURCE}/common/epass_storage")
+    target_sources(${name} PRIVATE "${wp_source}/wp_session.c" "${wp_storage}/epass_storage.c")
+    target_include_directories(${name} PRIVATE "${wp_storage}")
+    find_library(PASSPORT_TINYALSA tinyalsa REQUIRED)
+    target_link_libraries(${name} "${PASSPORT_FAAD_BUILD}/libfaad_fixed.a" ${PASSPORT_TINYALSA} m)
+    target_compile_definitions(${name} PRIVATE EPASS_WALLPAPER_AUDIO)
+  endif()
   # 资源拷贝：按 config.h 的 res/ 结构落到可执行文件同级
   set(RES_OUT_DIR $<TARGET_FILE_DIR:${name}>/res)
   add_custom_command(TARGET ${name} POST_BUILD

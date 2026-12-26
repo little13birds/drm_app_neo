@@ -11,6 +11,24 @@
 #include <dirent.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
+#include <stdio.h>
+
+static char scan_error[320];
+const char *passport_scan_error(void) { return scan_error; }
+
+static void passport_reject(apps_t *apps, const char *dir, const char *why, int err)
+{
+    char reason[168];
+    if (err)
+        snprintf(reason, sizeof reason, "%s (errno %d)", why, err);
+    else
+        snprintf(reason, sizeof reason, "%s", why);
+    if (!scan_error[0])
+        snprintf(scan_error, sizeof scan_error, "%.127s\n%s", dir, reason);
+    parse_log_file(apps->parse_log_f, dir, reason, PARSE_LOG_ERROR);
+}
 
 
 static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_source_t source,int index);
@@ -42,7 +60,7 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
     size_t json_len = 0;
     char* buf = read_file_all(config_path, &json_len);
     if (!buf) {
-        parse_log_file(apps->parse_log_f, app_dir, APPS_CONFIG_FILENAME "不存在或读取失败", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, APPS_CONFIG_FILENAME "不存在或读取失败", errno);
         return -1;
     }
 
@@ -50,14 +68,14 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
     cJSON* json = cJSON_Parse(buf);
     free(buf);
     if (!json) {
-        parse_log_file(apps->parse_log_f, app_dir, APPS_CONFIG_FILENAME "解析失败", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, APPS_CONFIG_FILENAME "解析失败", 0);
         return -1;
     }
 
     // 验证版本
     int version = json_get_int(json, "version", -1);
     if (version != APPS_CONFIG_VERSION) {
-        parse_log_file(apps->parse_log_f, app_dir,  "版本不匹配", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "版本不匹配", 0);
         cJSON_Delete(json);
         return -1;
     }
@@ -74,12 +92,12 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
 
     const char *uuid_str = json_get_string(json, "uuid");
     if (!uuid_str || uuid_str[0] == '\0') {
-        parse_log_file(apps->parse_log_f, app_dir, "缺少字段 uuid", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "缺少字段 uuid", 0);
         cJSON_Delete(json);
         return -1;
     }
     if (uuid_parse(uuid_str, &app->uuid) != 0) {
-        parse_log_file(apps->parse_log_f, app_dir, "uuid 解析失败", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "uuid 解析失败", 0);
         cJSON_Delete(json);
         return -1;
     }
@@ -96,7 +114,7 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
     }
 
     if (!exec_file || exec_file[0] == '\0') {
-        parse_log_file(apps->parse_log_f, app_dir, "缺少可执行文件", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "缺少可执行文件", 0);
         cJSON_Delete(json);
         return -1;
     }
@@ -106,14 +124,17 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
 
     // 验证可执行文件存在
     if (!file_exists_readable(app->executable_path)) {
-        parse_log_file(apps->parse_log_f, app_dir, "可执行文件不存在", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "可执行文件不存在", errno);
         cJSON_Delete(json);
         return -1;
     }
 
-    // 添加执行权限
-    if (chmod(app->executable_path, 0755) != 0) {
-        parse_log_file(apps->parse_log_f, app_dir, "添加执行权限失败", PARSE_LOG_ERROR);
+    /* chmod even to the same mode can copy a lower executable into
+     * persistent OverlayFS. Never mutate an already runnable file. */
+    if (access(app->executable_path, X_OK) != 0 &&
+        (errno != EACCES || chmod(app->executable_path, 0755) != 0 ||
+         access(app->executable_path, X_OK) != 0)) {
+        passport_reject(apps, app_dir, "添加执行权限失败", errno);
         cJSON_Delete(json);
         return -1;
     }
@@ -131,13 +152,13 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
             app->type = APP_TYPE_FOREGROUND_EXTENSION_ONLY;
         }
         else{
-            parse_log_file(apps->parse_log_f, app_dir, "type 不合法", PARSE_LOG_ERROR);
+            passport_reject(apps, app_dir, "type 不合法", 0);
             cJSON_Delete(json);
             return -1;
         }
     }
     else{
-        parse_log_file(apps->parse_log_f, app_dir, "缺少字段 type", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "缺少字段 type", 0);
         cJSON_Delete(json);
         return -1;
     }
@@ -167,19 +188,19 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
 #endif
             }
             else{
-                parse_log_file(apps->parse_log_f, app_dir, "screens 数组元素不合法", PARSE_LOG_ERROR);
+                passport_reject(apps, app_dir, "screens 数组元素不合法", 0);
                 cJSON_Delete(json);
                 return -1;
             }
         }
     }
     else{
-        parse_log_file(apps->parse_log_f, app_dir, "缺少字段 screens", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "缺少字段 screens", 0);
         cJSON_Delete(json);
         return -1;
     }
     if (!screen_match_this_build) {
-        parse_log_file(apps->parse_log_f, app_dir, "此应用screen不兼容当前固件配置", PARSE_LOG_ERROR);
+        passport_reject(apps, app_dir, "此应用screen不兼容当前固件配置", 0);
         cJSON_Delete(json);
         return -1;
     }
@@ -226,14 +247,24 @@ static int cfg_try_load_inner(apps_t *apps,app_entry_t* app,char * app_dir,app_s
 int apps_cfg_scan(apps_t *apps,char* dirpath,app_source_t source){
     int error_cnt = 0;
     char path[128];
+    if (source == APP_SOURCE_NAND) scan_error[0] = 0;
     DIR *dir = opendir(dirpath);
     if (!dir) {
-        parse_log_file(apps->parse_log_f, dirpath, "无法打开应用目录", PARSE_LOG_WARN);
+        if (source == APP_SOURCE_NAND)
+            passport_reject(apps, dirpath, "无法打开应用目录", errno);
+        else
+            parse_log_file(apps->parse_log_f, dirpath, "无法打开应用目录", PARSE_LOG_WARN);
         return 0;
     }
 
     struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL){
+    for (;;) {
+        errno = 0;
+        entry = readdir(dir);
+        if (!entry) {
+            if (errno) passport_reject(apps, dirpath, "应用目录读取失败", errno);
+            break;
+        }
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
             continue;
         }

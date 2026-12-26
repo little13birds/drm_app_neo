@@ -5,8 +5,8 @@
  * track: codec, NAL length prefix size, decoder config record (avcC/hvcC),
  * coded dimensions and the list of samples (access units) in decode order.
  *
- * The header (moov) is mmap'd only during mp4_open() to parse metadata; the
- * mapping is dropped before returning. Sample data is read on demand via
+ * The header (moov) alone is read during mp4_open() to parse metadata; the
+ * header buffer is freed before returning. Sample data is read on demand via
  * pread() into a reusable buffer, so a yanked SD card surfaces as an EIO
  * return (MP4_ERR_IO) instead of a SIGBUS on a faulting mmap page.
  */
@@ -37,15 +37,15 @@ enum {
 
 struct mp4_demux {
 	int fd;
-	const uint8_t *map;	/* transient: whole-file mmap, only alive during mp4_open() */
-	uint64_t map_size;
+	const uint8_t *map;	/* transient: moov buffer, only alive during mp4_open() */
+	uint64_t map_size; /* total file size, including mdat */
 
 	enum mp4_codec codec;
 	unsigned int width;
 	unsigned int height;
 	unsigned int nal_length_size;	/* 1..4 */
 
-	uint8_t *extradata;	/* avcC/hvcC payload — owned copy lifted out of the map */
+	uint8_t *extradata;	/* avcC/hvcC payload — owned copy lifted out of the header */
 	unsigned int extradata_size;
 
 	struct mp4_sample *samples;

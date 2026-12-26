@@ -64,6 +64,9 @@ bool ui_backend_oplist_get(int idx, ui_op_entry_t *out);
 int  ui_backend_oplist_current(void);
 // 选中干员 (设备=prts_request_set_operator)。调用方随后切到 spinner。
 void ui_backend_oplist_select(int idx);
+#ifdef EPASS_WALLPAPER_AUDIO
+int ui_backend_wallpaper_manager(void);
+#endif
 // 重新加载干员素材 (设备=prts_request_reload_assets)。调用方随后切到 spinner。
 void ui_backend_oplist_refresh(void);
 // 排序：把 from 处干员移动到 to 处 (设备=prts_move_operator，仅改内存，即时生效)。
@@ -81,6 +84,7 @@ typedef struct {
     bool           sd;
 } ui_app_entry_t;
 int  ui_backend_applist_count(void);
+const char *ui_backend_applist_error(void);
 bool ui_backend_applist_get(int idx, ui_app_entry_t *out);
 // 选中应用 (设备=按 type 启动/切后台/告警)。调用方随后切到 spinner。
 void ui_backend_applist_select(int idx);

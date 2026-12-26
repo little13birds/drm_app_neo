@@ -1,4 +1,5 @@
 #include <apps/apps_types.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <time.h>
@@ -61,7 +62,28 @@ static void* lvgl_drm_warp_thread_entry(void *arg){
     while(atomic_load(&lvgl_drm_warp->running)){
         uint32_t idle_time = lv_timer_handler();
         screens_tick();
-        usleep(idle_time * 1000);
+        if(!atomic_load(&lvgl_drm_warp->running)) {
+            break;
+        }
+        if(idle_time > 25) idle_time = 25;
+        if(idle_time == 0) idle_time = 1;
+
+        int nfds = lvgl_drm_warp->key_enc_evdev.evdev_fd_count;
+        if(nfds > KEY_ENC_EVDEV_MAX_FDS) nfds = KEY_ENC_EVDEV_MAX_FDS;
+        if(nfds > 0) {
+            struct pollfd pfds[KEY_ENC_EVDEV_MAX_FDS];
+            for(int i = 0; i < nfds; i++) {
+                pfds[i].fd = lvgl_drm_warp->key_enc_evdev.evdev_fds[i];
+                pfds[i].events = POLLIN;
+                pfds[i].revents = 0;
+            }
+            if(poll(pfds, (nfds_t)nfds, (int)idle_time) > 0 &&
+               lvgl_drm_warp->keypad_indev) {
+                lv_indev_read(lvgl_drm_warp->keypad_indev);
+            }
+        } else {
+            usleep(idle_time * 1000);
+        }
     }
     log_info("==> LVGL Thread Ended!");
     return NULL;
@@ -102,7 +124,6 @@ void lvgl_drm_warp_init(lvgl_drm_warp_t *lvgl_drm_warp,drm_warpper_t *drm_warppe
         partial_sz,
         LV_DISPLAY_RENDER_MODE_PARTIAL);
 
-    lvgl_drm_warp->disp = disp;
     lv_display_set_driver_data(disp, lvgl_drm_warp);
     lv_display_set_flush_cb(disp, lvgl_drm_warp_flush_cb);
     // lv_display_set_flush_wait_cb(disp, lvgl_drm_warp_flush_wait_cb);

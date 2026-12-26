@@ -18,6 +18,51 @@
 #include "screens/screen_warning.h"
 #include "screens/screen_confirm.h"
 #include "screens/screen_usbselect.h"
+#include "screens/screen_cursor.h"
+
+#ifdef EPASS_WALLPAPER_AUDIO
+#include "render/mediaplayer.h"
+#include "screens/screen_common.h"
+
+extern mediaplayer_t g_mediaplayer;
+static lv_obj_t *s_cal_status;
+static lv_obj_t *s_cal_progress;
+static int s_cal_last;
+static uint32_t s_cal_done_tick;
+
+static lv_obj_t *wallpaper_cal_create(void)
+{
+    lv_obj_t *root = ui_screen_root_bare();
+    lv_obj_t *title = lv_label_create(root);
+    add_style_label_large(title);
+    lv_obj_set_pos(title, S(20), S(12));
+    lv_label_set_text(title, "姿态校准");
+
+    s_cal_status = lv_label_create(root);
+    add_style_label_small(s_cal_status);
+    lv_obj_set_pos(s_cal_status, S(20), S(48));
+
+    s_cal_progress = lv_bar_create(root);
+    lv_obj_set_pos(s_cal_progress, S(20), S(75));
+    lv_obj_set_size(s_cal_progress, S(320), S(7));
+    lv_bar_set_range(s_cal_progress, 0, IMU_CALIBRATION_SAMPLES);
+
+    lv_obj_t *help = lv_label_create(root);
+    add_style_label_small(help);
+    lv_obj_set_pos(help, S(20), S(93));
+    lv_label_set_text(help, "确认或返回跳过");
+    return root;
+}
+
+static void wallpaper_cal_update(int state)
+{
+    const char *text = state == MP_GRID_CAL_OFFLINE ? "等待姿态传感器"
+        : state >= IMU_CALIBRATION_SAMPLES ? "校准完成" : "请将设备平稳放置";
+    if (lv_strcmp(lv_label_get_text(s_cal_status), text) != 0)
+        lv_label_set_text(s_cal_status, text);
+    lv_bar_set_value(s_cal_progress, state < 0 ? 0 : state, LV_ANIM_OFF);
+}
+#endif
 
 typedef lv_obj_t *(*screen_create_fn)(void);
 typedef void (*screen_tick_fn)(void);
@@ -90,6 +135,12 @@ static void register_screens(void)
     s_screens[SCREEN_WARNING]    = (screen_entry_t){ screen_warning_create,    NULL,                   NULL, UI_WARNING_Y, false };
     s_screens[SCREEN_CONFIRM]    = (screen_entry_t){ screen_confirm_create,    NULL,                   NULL, UI_CONFIRM_Y, false };
     s_screens[SCREEN_USBSELECT]  = (screen_entry_t){ screen_usbselect_create,  NULL,                   NULL, UI_USBSELECT_Y, false };
+#ifdef EPASS_WALLPAPER_AUDIO
+    s_screens[SCREEN_WALLPAPER_CAL] = (screen_entry_t){
+        wallpaper_cal_create, NULL, NULL, SCREEN_HEIGHT - S(125), false
+    };
+#endif
+    s_screens[SCREEN_CURSOR_SETTINGS] = (screen_entry_t){ screen_cursor_create, screen_cursor_tick, NULL, 0, false };
 }
 
 // 瞬切内容，不做 LVGL 软件过渡。过渡观感交给硬件图层 Y 滑动(ui_plane_move)：
@@ -267,6 +318,9 @@ void screen_show(screen_id_t id)
     if (id == s_current) {
         return;
     }
+    if (s_current == SCREEN_CURSOR_SETTINGS && id != SCREEN_CURSOR_SETTINGS) {
+        screen_cursor_release();
+    }
 
     // 导航按钮用 LV_EVENT_PRESSED 触发切屏，切走后该按钮收不到 RELEASED，
     // pressed(黑)态会残留到这屏下次显示(屏对象缓存复用不销毁)。切屏前手动把
@@ -304,8 +358,45 @@ void screen_show(screen_id_t id)
     s_current = id;
 }
 
+#ifdef EPASS_WALLPAPER_AUDIO
+static void wallpaper_cal_tick(void)
+{
+    atomic_int *calibration = &g_mediaplayer.wallpaper_calibration;
+    int state = atomic_load(calibration);
+    bool settled = !s_curtain || lv_obj_has_flag(s_curtain, LV_OBJ_FLAG_HIDDEN);
+    if (s_current == SCREEN_SPINNER && settled && state == MP_GRID_CAL_WAIT_UI) {
+        screen_show(SCREEN_WALLPAPER_CAL);
+        s_cal_last = state;
+        wallpaper_cal_update(state);
+        return;
+    }
+
+    if (s_current != SCREEN_WALLPAPER_CAL || !settled)
+        return;
+    if (state == MP_GRID_CAL_WAIT_UI) {
+        atomic_compare_exchange_strong(calibration, &state, MP_GRID_CAL_OFFLINE);
+        return;
+    }
+    if (state == MP_GRID_CAL_INACTIVE || state == MP_GRID_CAL_SKIP) {
+        screen_show(SCREEN_SPINNER);
+        return;
+    }
+    if (state != s_cal_last) {
+        s_cal_last = state;
+        wallpaper_cal_update(state);
+        if (state >= IMU_CALIBRATION_SAMPLES)
+            s_cal_done_tick = lv_tick_get();
+    }
+    if (state >= IMU_CALIBRATION_SAMPLES && lv_tick_elaps(s_cal_done_tick) >= 350)
+        screen_show(SCREEN_SPINNER);
+}
+#endif
+
 void screens_tick(void)
 {
+#ifdef EPASS_WALLPAPER_AUDIO
+    wallpaper_cal_tick();
+#endif
     if (s_screens[s_current].tick) {
         s_screens[s_current].tick();
     }
@@ -331,7 +422,22 @@ void screens_handle_key(uint32_t key)
 {
     if (key == LV_KEY_END) {
         ui_hook_shutdown_request();
+        return;
     }
+
+#ifdef EPASS_WALLPAPER_AUDIO
+    if (s_current == SCREEN_WALLPAPER_CAL) {
+        if (key == LV_KEY_ESC || key == LV_KEY_ENTER) {
+            atomic_int *calibration = &g_mediaplayer.wallpaper_calibration;
+            int state = atomic_load(calibration);
+            while (state >= MP_GRID_CAL_WAIT_UI && state < IMU_CALIBRATION_SAMPLES &&
+                   !atomic_compare_exchange_weak(calibration, &state, MP_GRID_CAL_SKIP)) {
+            }
+            screen_show(SCREEN_SPINNER);
+        }
+        return;
+    }
+#endif
 
     // 扩列图：3/4 键(ESC/ENTER)关闭回 spinner，其余键交给扩列图自身
     if (s_current == SCREEN_DISPLAYIMG) {
@@ -366,6 +472,12 @@ void screens_handle_key(uint32_t key)
         if (key == LV_KEY_ESC) {
             screen_show(SCREEN_SPINNER);
         }
+        return;
+    }
+
+    // 光标设置：非编辑态 ESC 返回系统设置(与返回按钮一致)
+    if (s_current == SCREEN_CURSOR_SETTINGS && !lv_group_get_editing(s_group) && key == LV_KEY_ESC) {
+        screen_show(SCREEN_SETTINGS);
         return;
     }
 

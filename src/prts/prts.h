@@ -9,6 +9,7 @@
 #include <utils/settings.h>
 #include "utils/spsc_queue.h"
 #include "ui_enums.h"
+#include "render/wallpaper_grid.h"
 
 typedef enum {
     DISPLAY_360_640 = 0,
@@ -18,6 +19,9 @@ typedef enum {
 
 typedef struct {
     char path[128];
+    bool embedded_audio;
+    char audio_path[128];
+    wallpaper_grid_t view_grid;
 
     // only valid in intro:
     bool enabled;
@@ -51,6 +55,7 @@ typedef enum {
     PRTS_REQUEST_NONE = 0,
     // 请求切换到指定干员
     PRTS_REQUEST_SET_OPERATOR,
+    PRTS_REQUEST_USER_WALLPAPER,
     // 请求重新从磁盘加载干员
     PRTS_REQUEST_RELOAD_ASSETS
 } prts_request_type_t;
@@ -109,6 +114,10 @@ void prts_destroy(prts_t* prts);
 int prts_operators_reserve(prts_t* prts, int need);
 
 void prts_request_set_operator(prts_t* prts,int operator_index);
+#ifdef EPASS_WALLPAPER_AUDIO
+void prts_choose_wallpaper(prts_t *prts, int index);
+bool prts_prepare_wallpaper_manager(prts_t *prts);
+#endif
 void prts_request_reload_assets(prts_t* prts);
 
 // 把 from 处干员移动到 to 处(仅改内存)。由 UI 线程在干员列表排序时直接调用。

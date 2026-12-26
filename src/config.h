@@ -23,14 +23,21 @@
     "        @#   %@@@@@        Engineering Dept.\n" \
     "           =:=        \n"
 
+#define APP_PROJECT_NAME "ArkEPass-Rev"
+#define APP_FORK_URL "https://github.com/little13birds/ArkEPass-Rev"
+#define APP_ORIGINAL_URL "https://github.com/rhodesepass"
+#define APP_CREDIT_SHORT \
+    "改版作者 littlebird\n" \
+    "Original: Rhodes E-Pass / 白银 等\n"
 #define APP_ABOUT_MSG \
-    "基于LVGL和寄存器魔法的方舟通行证展示程序\n" \
-    "电子通行证 Contributers 2026 GPLV3\n" \
-    "白银 伊卡洛斯sama 薄云 Et al.\n" \
-    "https://github.com/rhodesepass\n" \
-    "电子通行证是白银个人业余时间设计的一款开源的自由硬件，人人均可复刻，" \
-    "与鹰角网络没有任何直接或间接的关联。相关游戏素材版权属于鹰角网络。\n"\
-    "本设计方案按“原样”提供，不附带任何形式的明示或默示担保。白银不对使用本设计方案造成的任何索赔、损害或其他责任承担责任。" 
+    APP_PROJECT_NAME "\n" APP_CREDIT_SHORT \
+    APP_FORK_URL "\n" \
+    "Original: 白银 伊卡洛斯sama 薄云 Et al.\n" \
+    APP_ORIGINAL_URL "\n" \
+    "桌面软件 GPLv3 · 硬件 CERN-OHL-P-2.0\n" \
+    "音乐界面源自 SonixOS (GPLv3)\n" \
+    "与鹰角网络无关联，游戏素材版权归原权利人。\n" \
+    "开源设计按原样提供，无任何担保。\n"
 
 #define APP_VERSION EPASS_GIT_TAG
 #define APP_VERSION_STRING (APP_VERSION "_" EPASS_GIT_VERSION)
@@ -53,7 +60,7 @@
 // (S000sdsetup 负责格式化)。运行时由 sd_dev_path() 按 cmdline 选择。
 #define SD_BOOT_CMDLINE_SIGN  "root=/dev/mmcblk0p2"
 #define SD_DEV_PATH_NAND_BOOT "/dev/mmcblk0p1"
-#define SD_DEV_PATH_SD_BOOT   "/dev/mmcblk0p3"
+#define SD_DEV_PATH_SD_BOOT   "/dev/mmcblk0p4"
 
 // ========== PRTS Configuration ==========
 #define PRTS_OPERATORS_MAX 256
