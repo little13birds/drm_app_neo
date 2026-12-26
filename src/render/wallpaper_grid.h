@@ -17,11 +17,14 @@ typedef struct {
 
 #ifdef EPASS_WALLPAPER_AUDIO
 #include "attitude.h"
+#include "imu_cal.h"
 #include "sensor.h"
 
 typedef struct {
     imu_sensor_t sensor;
     attitude_t attitude;
+    epass_imu_cal_t cal;
+    bool cal_loaded;
     bool online, has_filter;
     uint64_t last_sample_ms, next_probe_ms;
     float filtered_x, filtered_y;

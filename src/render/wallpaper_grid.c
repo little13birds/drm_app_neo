@@ -28,7 +28,19 @@ unsigned wallpaper_grid_sample(wallpaper_grid_state_t *state, const wallpaper_gr
         state->has_filter = false;
         state->x = grid->center % grid->columns;
         state->y = grid->center / grid->columns;
-        attitude_reset(&state->attitude);
+        if (!state->cal_loaded) {
+            state->cal_loaded = true;
+            (void)epass_imu_cal_load(&state->cal);
+        }
+        vec3_t init_accel = {0}, init_gyro = {0};
+        if (!imu_sensor_read(&state->sensor, &init_accel, &init_gyro))
+            init_accel = (vec3_t){0, 0, 9.80665f};
+        /* Only imu_cube performs global hardware calibration; desktop wallpaper
+         * always reuses saved bias (if any) and sets current pose as relative 0. */
+        if (state->cal.valid)
+            attitude_init_with_bias(&state->attitude, state->cal.gyro_bias, to_board(init_accel));
+        else
+            attitude_start_uncalibrated(&state->attitude, to_board(init_accel));
     }
 
     vec3_t accel, gyro;
@@ -41,10 +53,15 @@ unsigned wallpaper_grid_sample(wallpaper_grid_state_t *state, const wallpaper_gr
 
     float dt = state->last_sample_ms ? (float)(now - state->last_sample_ms) / 1000.0f : 0.0f;
     state->last_sample_ms = now;
-    if (skip && !state->attitude.ready)
-        attitude_start_uncalibrated(&state->attitude, to_board(accel));
-    else
+    (void)skip;
+    if (!state->attitude.ready) {
+        if (state->cal.valid)
+            attitude_init_with_bias(&state->attitude, state->cal.gyro_bias, to_board(accel));
+        else
+            attitude_start_uncalibrated(&state->attitude, to_board(accel));
+    } else {
         attitude_update(&state->attitude, to_board(accel), to_board(gyro), dt);
+    }
     if (!state->attitude.ready)
         return grid->center;
 

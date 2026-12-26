@@ -1037,8 +1037,9 @@ static int mp_prepare_and_spawn(mediaplayer_t *mp, const char *audio_path,
              p->smooth_bufs, p->yflip, p->flip_count, mp->frame_duration_us);
 
 #ifdef EPASS_WALLPAPER_AUDIO
-    if (grid)
-        atomic_store(&mp->wallpaper_calibration, MP_GRID_CAL_WAIT_UI);
+    /* Reuse global gyro bias from imu_cube and zero on current pose immediately;
+     * never interrupt wallpaper switching with a stationary calibration modal. */
+    atomic_store(&mp->wallpaper_calibration, MP_GRID_CAL_INACTIVE);
     atomic_init(&p->audio_paused, 0);
     atomic_init(&p->audio_volume, 20);
     p->audio_started = false;
