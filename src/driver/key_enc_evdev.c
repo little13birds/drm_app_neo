@@ -23,6 +23,8 @@
 // 抽干丢弃所有排队按键,而不是停止轮询——停轮询会让按下事件攒在内核 evdev
 // 缓冲里,动画一结束一次性涌入连续误触发。
 static volatile bool s_muted;
+static uint64_t s_key0_down[KEY_ENC_EVDEV_MAX_FDS];
+static bool s_key0_fired[KEY_ENC_EVDEV_MAX_FDS];
 
 void key_enc_evdev_mute(bool muted){
     s_muted = muted;
@@ -211,26 +213,14 @@ static void drain_fds_to_queue(key_enc_evdev_t *ctx)
                 continue;
             }
             /* Short KEY_0 is owned by passport-screen. A held key on the
-             * desktop keeps the original shutdown confirmation on release. */
+             * desktop opens the shutdown confirmation at 0.8s while still held. */
             if (in.code == KEY_0) {
-                static uint64_t down[KEY_ENC_EVDEV_MAX_FDS];
-                uint64_t t = (uint64_t)in.input_event_sec * 1000000ULL + in.input_event_usec;
-                if (in.value == 1) down[i] = t;
-                else {
-                    uint64_t begin = down[i];
-                    down[i] = 0;
-                    if (begin && t >= begin + 800000 && t - begin < 10000000) {
-                        int power = open("/sys/class/backlight/backlight/bl_power", O_RDONLY);
-                        char state = 0;
-                        if (power >= 0) {
-                            if (read(power, &state, 1) != 1) state = 0;
-                            close(power);
-                        }
-                        if (state == '0') {
-                            queue_push(ctx, LV_KEY_END, true);
-                            queue_push(ctx, LV_KEY_END, false);
-                        }
-                    }
+                if (in.value == 1) {
+                    s_key0_down[i] = now;
+                    s_key0_fired[i] = false;
+                } else {
+                    s_key0_down[i] = 0;
+                    s_key0_fired[i] = false;
                 }
                 continue;
             }
@@ -247,6 +237,21 @@ static void drain_fds_to_queue(key_enc_evdev_t *ctx)
                 }
             }
             queue_push(ctx, (uint32_t)key, in.value != 0);
+        }
+        if (s_key0_down[i] && !s_key0_fired[i] &&
+            now >= s_key0_down[i] + 800000ULL &&
+            now - s_key0_down[i] < 10000000ULL) {
+            s_key0_fired[i] = true;
+            int power = open("/sys/class/backlight/backlight/bl_power", O_RDONLY);
+            char state = 0;
+            if (power >= 0) {
+                if (read(power, &state, 1) != 1) state = 0;
+                close(power);
+            }
+            if (state == '0') {
+                queue_push(ctx, LV_KEY_END, true);
+                queue_push(ctx, LV_KEY_END, false);
+            }
         }
     }
 }
@@ -268,6 +273,8 @@ static void key_enc_evdev_read_cb(lv_indev_t * indev, lv_indev_data_t * data){
             while(read(key_enc_evdev->evdev_fds[i], &in, sizeof(in)) > 0){ /* drain */ }
         }
         queue_clear(key_enc_evdev);
+        memset(s_key0_down, 0, sizeof(s_key0_down));
+        memset(s_key0_fired, 0, sizeof(s_key0_fired));
         last_key = 0;
         last_state = LV_INDEV_STATE_RELEASED;
         data->key = 0;
