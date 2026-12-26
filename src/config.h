@@ -70,7 +70,7 @@
 #define PRTS_ASSET_VERSION_NUMBER 2
 #define PRTS_ASSET_CONFIG_FILENAME "epconfig.json"
 #define PRTS_ASSET_DIR "/assets/"
-#define PRTS_ASSET_DIR_SD SD_MOUNT_POINT "/assets/"
+#define PRTS_ASSET_DIR_SD SD_MOUNT_POINT "/wallpaper/"
 #define PRTS_TICK_PERIOD (1000 * 1000)
 // 相对 res/ 的内置资源 (运行时经 respath()/respath_lvfs() 解析到可执行文件同级)。
 #define PRTS_FALLBACK_ASSET_SUBDIR "fallback"

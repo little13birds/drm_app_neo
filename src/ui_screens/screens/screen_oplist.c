@@ -326,7 +326,7 @@ lv_obj_t *screen_oplist_create(void)
         lv_obj_t *empty = lv_label_create(root);
         lv_obj_set_pos(empty, S(60), S(150));
         add_style_label_large(empty);
-        lv_label_set_text(empty, "暂无干员素材\n请放入 /assets");
+        lv_label_set_text(empty, "暂无壁纸素材\n请放入 /sd/wallpaper");
     } else {
         self.scroll = lv_obj_create(root);
         lv_obj_set_pos(self.scroll, S(14), S(40));
